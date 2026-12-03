@@ -42,7 +42,7 @@ mod tests {
         assert_eq!(
             version(),
             pinned(),
-            "this build links another libopus than third_party/audiopus_sys pins"
+            "this build links another libopus than l4f-audiopus-sys pins"
         );
     }
 

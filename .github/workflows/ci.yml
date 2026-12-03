@@ -14,6 +14,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: sudo apt-get update && sudo apt-get install -y cmake pkg-config libasound2-dev
       - run: cargo fmt --check
-      - run: cargo clippy --all-targets --config 'patch.crates-io.audiopus_sys.git="https://github.com/luki4fun/l4f-audiopus-sys.git"' --config 'patch.crates-io.audiopus_sys.tag="v0.1.0"' -- -D warnings
-      - run: cargo test --config 'patch.crates-io.audiopus_sys.git="https://github.com/luki4fun/l4f-audiopus-sys.git"' --config 'patch.crates-io.audiopus_sys.tag="v0.1.0"' 
-
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test 
+      # Ten calls of synthetic input in virtual time, their counters checked against
+      # bench/gate-limits.json: a crack the bench can see fails here, not on a phone.
+      - name: Voice bench gate
+        timeout-minutes: 10
+        run: bash bench/ci-gate.sh

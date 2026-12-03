@@ -22,6 +22,10 @@ audiopus_sys = { git = "https://github.com/luki4fun/l4f-audiopus-sys.git", tag =
 
 On Linux, the build needs CMake and the ALSA headers (`libasound2-dev`).
 
+`bench/ci-gate.sh` runs the voice bench gate: `examples/voice_bench` plays ten calls of
+synthetic input through simulated networks in virtual time, and `bench/gate.mjs` checks their
+counters against `bench/gate-limits.json`. CI runs it on every push.
+
 `fuzz_jitter` and `fuzz_opus` (behind `cfg(any(test, fuzzing))`) are the fuzz entry points. The
 inputs that once crashed them live in `fuzz/regressions/`, and `cargo test` replays them.
 
