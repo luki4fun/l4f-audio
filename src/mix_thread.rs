@@ -35,7 +35,7 @@ use crate::clock::Clock;
 use crate::voice_mix::{wake, Playout, Wake, MAX_FILL_FRAMES, MIN_FILL_FRAMES, WAKE_TIMEOUT};
 
 /// One 20 ms frame of interleaved stereo at 48 kHz.
-const FRAME_STEREO: usize = voipc_protocol::voice::OPUS_FRAME_SIZE * 2;
+const FRAME_STEREO: usize = crate::format::OPUS_FRAME_SIZE * 2;
 /// Least time between two attempts to open the playback device.
 const RESTART_THROTTLE: Duration = Duration::from_secs(1);
 

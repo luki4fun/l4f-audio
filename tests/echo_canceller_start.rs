@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use voipc_audio::echo::{EchoCanceller, EchoReference};
+use l4f_audio::echo::{EchoCanceller, EchoReference};
 
 /// The call's own time: the test runs many times faster than real time
 /// (in a release build about 20x), and the reference's reader times its
@@ -22,7 +22,7 @@ struct Virtual {
     base: Instant,
     ns: Arc<AtomicU64>,
 }
-impl voipc_audio::clock::Clock for Virtual {
+impl l4f_audio::clock::Clock for Virtual {
     fn now(&self) -> Instant {
         self.base + Duration::from_nanos(self.ns.load(Ordering::Relaxed))
     }

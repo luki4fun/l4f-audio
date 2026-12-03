@@ -8,7 +8,7 @@
 //! behind its echo until the next capture start.
 //!
 //! The hour-long cases run the canceller for 1300 s and 600 s, too slow for
-//! an unoptimized build: `cargo test --release -p voipc-audio --test
+//! an unoptimized build: `cargo test --release -p l4f-audio --test
 //! echo_reference_clocks -- --include-ignored --nocapture`.
 #![cfg(not(target_os = "android"))]
 
@@ -16,8 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use voipc_audio::clock::Clock;
-use voipc_audio::echo::{EchoCanceller, EchoReference};
+use l4f_audio::clock::Clock;
+use l4f_audio::echo::{EchoCanceller, EchoReference};
 
 /// Virtual time for the reference's stamps.
 #[derive(Clone)]

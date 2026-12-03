@@ -221,7 +221,7 @@ pub fn start_playback(
     )
     .ok_or_else(|| {
         anyhow::anyhow!(
-            "the output device offers no sample format VoIPC reads (its default is {:?})",
+            "the output device offers no sample format this engine reads (its default is {:?})",
             config.sample_format()
         )
     })?;

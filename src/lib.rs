@@ -8,9 +8,9 @@ pub mod device;
 #[cfg(not(target_os = "android"))]
 pub mod echo;
 pub mod encoder;
+pub mod format;
 #[cfg(any(test, fuzzing))]
 pub mod fuzz;
-pub mod game;
 pub mod jitter;
 pub mod libopus;
 pub mod mix_thread;

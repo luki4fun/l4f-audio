@@ -1,11 +1,11 @@
 use std::ptr::{self, NonNull};
 
+use crate::format::OPUS_FRAME_SIZE;
 use anyhow::Result;
 use audiopus::error::try_map_opus_error;
 use audiopus::ffi;
 use audiopus::packet::Packet;
 use audiopus::{Channels, ErrorCode, MutSignals, SampleRate};
-use voipc_protocol::voice::OPUS_FRAME_SIZE;
 
 /// The decoder's complexity (`OPUS_SET_COMPLEXITY`), a choice of how lost
 /// frames are concealed. Nothing else about decoding depends on it.

@@ -16,12 +16,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ringbuf::traits::Split;
-use voipc_audio::capture::{push_input, CAPTURE_BUFFER_SIZE};
-use voipc_audio::voice_send::{
+use l4f_audio::capture::{push_input, CAPTURE_BUFFER_SIZE};
+use l4f_audio::voice_send::{
     capture_stamps, on_air, CaptureChain, FrameAssembler, FrameEncoder, KeyLog, MicControls,
     PttGate, SendMode, StampReader, StampWriter, APM_DELAY, KEY_MARGIN, RNNOISE_DELAY,
 };
+use ringbuf::traits::Split;
 
 const FS: f64 = 48_000.0;
 const CB: usize = 480;
@@ -74,7 +74,7 @@ impl Rig {
         let encoded = Rc::new(RefCell::new(Vec::new()));
         let mut chain = CaptureChain::new(Rec(encoded.clone()), -40.0);
         if echo {
-            chain = chain.with_echo(Arc::new(voipc_audio::echo::EchoReference::default()));
+            chain = chain.with_echo(Arc::new(l4f_audio::echo::EchoReference::default()));
         }
         let (writer, stamps) = capture_stamps();
         let (prod, cons) = ringbuf::HeapRb::<f32>::new(CAPTURE_BUFFER_SIZE).split();
@@ -423,7 +423,7 @@ fn the_gate_knows_the_chain_delay() {
             let rec = Rc::new(RefCell::new(Vec::new()));
             let mut chain = CaptureChain::new(Rec(rec), -40.0);
             if echo {
-                chain = chain.with_echo(Arc::new(voipc_audio::echo::EchoReference::default()));
+                chain = chain.with_echo(Arc::new(l4f_audio::echo::EchoReference::default()));
             }
             assert_eq!(chain.delay(), assumed);
             let mut y = Vec::new();

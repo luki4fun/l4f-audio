@@ -8,7 +8,7 @@
 //!   `--send-buffer BYTES`; quinn counts each datagram's bytes plus 32 and
 //!   drops the oldest beyond it) and leave in a burst when the uplink is
 //!   back, 0.2 ms apart. Every packet then pays the relay's voice budget
-//!   (55 tokens, 55/s, voipc-server state.rs `voice_rate`): one with no token
+//!   (55 tokens, 55/s, a relay's per-talker voice rate): one with no token
 //!   is dropped.
 //! - tunnelstall: the TCP fallback (5-10 ms) with a 1-3 s blocked socket every
 //!   12-20 s. The kernel's unsent queue takes the first `KERNEL_PACKETS`

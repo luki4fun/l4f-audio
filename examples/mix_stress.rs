@@ -13,7 +13,7 @@
 //!   9315dc0): a task on a shared multi-thread tokio runtime, woken by the
 //!   device through `tokio::sync::Notify`, holding the lanes' mutex across
 //!   every decode while the receive task pushes under that same mutex.
-//! - `thread`: the 1.15 product driver, `voipc_audio::mix_thread::MixThread`
+//! - `thread`: the 1.15 product driver, `l4f_audio::mix_thread::MixThread`
 //!   with its raised priority, fed through `handover()`.
 //! - `thread-plain`: the same, without the raised priority (what a user gets
 //!   when the OS refuses it).
@@ -25,7 +25,7 @@
 //! absolute-deadline timer, so its own lateness does not drift; it is
 //! reported as a control.
 //!
-//!   cargo run --release --example mix_stress -p voipc-audio -- [options]
+//!   cargo run --release --example mix_stress -p l4f-audio -- [options]
 //!     --cpus K        pin the whole process to CPUs 0..K (default 4: a laptop)
 //!     --seconds S     per row (default 20)
 //!     --talkers N     (default 8)
@@ -56,12 +56,12 @@ mod linux {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use voipc_audio::mix_thread::{
+    use l4f_audio::mix_thread::{
         handover, ArrivalClock, HandoverRx, HandoverTx, Inbound, MixHost, MixOptions, MixThread,
         MixWake,
     };
-    use voipc_audio::playback::fill_output;
-    use voipc_audio::voice_mix::{wake, Lane, LaneFrame, Playout, Wake};
+    use l4f_audio::playback::fill_output;
+    use l4f_audio::voice_mix::{wake, Lane, LaneFrame, Playout, Wake};
 
     const FRAME: usize = 960;
 
@@ -181,7 +181,7 @@ mod linux {
     fn encode_talkers(n: usize) -> Vec<Vec<Vec<u8>>> {
         (0..n)
             .map(|t| {
-                let mut enc = voipc_audio::encoder::Encoder::new().expect("encoder");
+                let mut enc = l4f_audio::encoder::Encoder::new().expect("encoder");
                 let mut x = 0x9e37_79b9u32.wrapping_mul(t as u32 + 1);
                 (0..50)
                     .map(|f| {
@@ -449,7 +449,7 @@ mod linux {
     }
 
     fn run_row(a: &Args, mode: &str, load: usize, floor: usize, packets: &[Vec<Vec<u8>>]) -> Row {
-        voipc_audio::reset_playback_stats();
+        l4f_audio::reset_playback_stats();
         let rt = tokio::runtime::Builder::new_multi_thread()
             .enable_all()
             .build()
@@ -480,7 +480,7 @@ mod linux {
         match mode {
             "task" => {
                 let notify = Arc::new(tokio::sync::Notify::new());
-                let (producer, consumer) = voipc_audio::playback::playback_ring(48_000);
+                let (producer, consumer) = l4f_audio::playback::playback_ring(48_000);
                 let clock = ArrivalClock::new();
                 let map = Arc::new(Mutex::new(HashMap::new()));
                 receive_join = receive(
@@ -536,8 +536,8 @@ mod linux {
                         (stamp.clone(), device_stop.clone(), samples.clone());
                     let period = a.period;
                     move |w: &Arc<MixWake>| {
-                        voipc_audio::reset_playback_stats();
-                        let (producer, consumer) = voipc_audio::playback::playback_ring(48_000);
+                        l4f_audio::reset_playback_stats();
+                        let (producer, consumer) = l4f_audio::playback::playback_ring(48_000);
                         let j = device(
                             period,
                             consumer,
@@ -585,7 +585,7 @@ mod linux {
         }
         rt.shutdown_timeout(Duration::from_secs(1));
         let mut s = samples.lock().unwrap();
-        s.underruns += voipc_audio::take_underruns() as u64;
+        s.underruns += l4f_audio::take_underruns() as u64;
         let wake = pct(&mut s.wake);
         let late5 = s.wake.iter().filter(|&&w| w > 5.0).count();
         let late20 = s.wake.iter().filter(|&&w| w > 20.0).count();

@@ -2,7 +2,7 @@
 //! suppressor per 20 ms frame (1.15 T2.2/T2.7/T2.11). The voice bench runs in
 //! virtual time and has no CPU numbers; this does, on this machine, one job.
 //!
-//!   cargo run --release --example capture_cpu -p voipc-audio
+//!   cargo run --release --example capture_cpu -p l4f-audio
 //!   (under target/heavy.lock, nothing else running)
 //!
 //! Rows:
@@ -23,9 +23,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use voipc_audio::clock::Clock;
-use voipc_audio::denoise::Denoiser;
-use voipc_audio::echo::{EchoCanceller, EchoReference};
+use l4f_audio::clock::Clock;
+use l4f_audio::denoise::Denoiser;
+use l4f_audio::echo::{EchoCanceller, EchoReference};
 
 const FRAME: usize = 960;
 const SECONDS: usize = 30;

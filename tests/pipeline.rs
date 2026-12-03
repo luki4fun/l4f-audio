@@ -2,10 +2,10 @@
 //! jitter buffer → FEC/PLC decode, consuming frames the way the client's
 //! clocked mixer task does (one pop per 20ms tick).
 
-use voipc_audio::decoder::Decoder;
-use voipc_audio::encoder::Encoder;
-use voipc_audio::jitter::{JitterBuffer, JitterFrame};
-use voipc_protocol::voice::OPUS_FRAME_SIZE;
+use l4f_audio::decoder::Decoder;
+use l4f_audio::encoder::Encoder;
+use l4f_audio::format::OPUS_FRAME_SIZE;
+use l4f_audio::jitter::{JitterBuffer, JitterFrame};
 
 fn tone_frame(phase: &mut f32) -> Vec<f32> {
     let step = 2.0 * std::f32::consts::PI * 440.0 / 48_000.0;

@@ -344,7 +344,7 @@ fn open_capture(
     )
     .ok_or_else(|| {
         anyhow::anyhow!(
-            "the microphone offers no sample format VoIPC reads (its default is {:?})",
+            "the microphone offers no sample format this engine reads (its default is {:?})",
             config.sample_format()
         )
     })?;

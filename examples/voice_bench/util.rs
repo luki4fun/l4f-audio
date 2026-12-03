@@ -32,7 +32,7 @@ impl VClock {
     }
 }
 
-impl voipc_audio::clock::Clock for VClock {
+impl l4f_audio::clock::Clock for VClock {
     fn now(&self) -> Instant {
         self.base + Duration::from_nanos(self.ns.get())
     }
@@ -55,7 +55,7 @@ impl SyncClock {
     }
 }
 
-impl voipc_audio::clock::Clock for SyncClock {
+impl l4f_audio::clock::Clock for SyncClock {
     fn now(&self) -> Instant {
         self.base + Duration::from_nanos(self.ns.load(std::sync::atomic::Ordering::Relaxed))
     }

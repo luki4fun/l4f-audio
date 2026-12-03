@@ -70,7 +70,7 @@ mod tests {
         let mut deep = Decoder::with_complexity(5).unwrap();
         let mut t = 0usize;
         for _ in 0..25 {
-            let pcm: Vec<f32> = (0..voipc_protocol::voice::OPUS_FRAME_SIZE)
+            let pcm: Vec<f32> = (0..crate::format::OPUS_FRAME_SIZE)
                 .map(|_| {
                     t += 1;
                     let x = t as f32 / 48_000.0 * 140.0 * std::f32::consts::TAU;

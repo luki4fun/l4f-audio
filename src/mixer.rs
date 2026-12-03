@@ -1,5 +1,5 @@
 #[cfg(test)]
-use voipc_protocol::voice::OPUS_FRAME_SIZE;
+use crate::format::OPUS_FRAME_SIZE;
 
 /// Mixes multiple decoded audio streams into a single output buffer.
 ///

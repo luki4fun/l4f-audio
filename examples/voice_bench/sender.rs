@@ -1,7 +1,7 @@
 //! The send side of the bench: the app's capture loop as a driver around the
 //! PRODUCT code, in virtual time.
 //!
-//! Product code driven here (crates/voipc-audio):
+//! Product code driven here (crates/l4f-audio):
 //! - `capture::push_input`: the capture callback (input gain, then the ring;
 //!   a full ring drops the newest samples), a mono 48 kHz device;
 //! - `voice_send::FrameAssembler`: whole 20 ms frames out of the ring;
@@ -43,16 +43,16 @@
 
 use std::sync::Arc;
 
-use ringbuf::traits::{Consumer, Split};
-use ringbuf::HeapRb;
-use voipc_audio::capture::{push_input, CAPTURE_BUFFER_SIZE};
-use voipc_audio::echo::EchoReference;
-use voipc_audio::voice_send::{
+use l4f_audio::capture::{push_input, CAPTURE_BUFFER_SIZE};
+use l4f_audio::echo::EchoReference;
+use l4f_audio::voice_send::{
     capture_stamps, on_air, CaptureChain, FrameAssembler, FrameEncoder, KeyLog, MicControls,
     PreRoll, PttGate, SendMode, StampReader, StampWriter,
 };
+use ringbuf::traits::{Consumer, Split};
+use ringbuf::HeapRb;
 
-const FRAME: usize = voipc_protocol::voice::OPUS_FRAME_SIZE;
+const FRAME: usize = l4f_audio::format::OPUS_FRAME_SIZE;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -117,13 +117,13 @@ pub struct Diag {
 pub enum Protect {
     #[default]
     Off,
-    Fixed(voipc_audio::encoder::StepParams),
-    Auto(voipc_audio::encoder::ProtectionHandle),
+    Fixed(l4f_audio::encoder::StepParams),
+    Auto(l4f_audio::encoder::ProtectionHandle),
 }
 
 impl Protect {
     pub fn parse(s: &str) -> Option<Self> {
-        use voipc_audio::encoder::{Protection, StepParams};
+        use l4f_audio::encoder::{Protection, StepParams};
         Some(match s {
             "off" => Self::Off,
             "dred" => Self::Fixed(Protection::Dred.params()),
@@ -151,14 +151,14 @@ impl Protect {
 }
 
 enum Enc {
-    App(voipc_audio::encoder::Encoder),
+    App(l4f_audio::encoder::Encoder),
     NoDtx(audiopus::coder::Encoder),
 }
 
 impl Enc {
     fn new(diag: Diag, protect: &Protect) -> Self {
         if !diag.no_dtx {
-            let e = voipc_audio::encoder::Encoder::new().expect("opus encoder");
+            let e = l4f_audio::encoder::Encoder::new().expect("opus encoder");
             return Enc::App(match protect {
                 Protect::Off => e,
                 Protect::Fixed(p) => {
@@ -174,7 +174,7 @@ impl Enc {
             audiopus::coder::Encoder::new(SampleRate::Hz48000, Channels::Mono, Application::Voip)
                 .expect("opus encoder");
         e.set_bitrate(audiopus::Bitrate::BitsPerSecond(
-            voipc_protocol::voice::OPUS_BITRATE,
+            l4f_audio::format::OPUS_BITRATE,
         ))
         .unwrap();
         e.set_inband_fec(true).unwrap();
@@ -238,7 +238,7 @@ struct Warm {
     gate: PttGate,
     writer: StampWriter,
     stamps: StampReader,
-    edges: Vec<voipc_audio::voice_send::KeyEdge>,
+    edges: Vec<l4f_audio::voice_send::KeyEdge>,
 }
 
 pub struct Sender {
@@ -590,7 +590,7 @@ impl Sender {
                 self.c.frames_sent += 1;
                 self.c.bytes += data.len() as u64;
                 *self.c.sizes.entry(data.len()).or_default() += 1;
-                if data.len() != voipc_protocol::voice::OPUS_CBR_PACKET_BYTES {
+                if data.len() != l4f_audio::format::OPUS_CBR_PACKET_BYTES {
                     self.c.dred_packets += 1;
                 }
                 if data.len() <= 2 {

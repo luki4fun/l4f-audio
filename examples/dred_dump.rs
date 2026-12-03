@@ -1,7 +1,7 @@
 //! dred_dump: voice packets of one protection step, for the decoders that must
 //! play them (1.15.0, T3.3). A 1.15 talker on a lossy path sends DRED in its
 //! packets; a 1.14 app (crates.io audiopus_sys and its vendored libopus) and
-//! the browser (rusty-opus in crates/voipc-opus-wasm) have to play those
+//! the browser (rusty-opus, built for wasm) have to play those
 //! packets as plain voice. This writes the packets and what the pinned libopus
 //! decodes from them, so the other decoders can be compared against it
 //! (tools/voice-bench/dred_compat.sh).
@@ -23,9 +23,9 @@ mod util;
 
 use std::path::PathBuf;
 
-use voipc_audio::decoder::Decoder;
-use voipc_audio::encoder::{Encoder, Protection};
-use voipc_protocol::voice::OPUS_FRAME_SIZE;
+use l4f_audio::decoder::Decoder;
+use l4f_audio::encoder::{Encoder, Protection};
+use l4f_audio::format::OPUS_FRAME_SIZE;
 
 fn main() -> anyhow::Result<()> {
     let mut out = None;
@@ -87,7 +87,7 @@ fn main() -> anyhow::Result<()> {
     let n: usize = sizes.values().sum();
     println!(
         "{} ({step:?}): {n} packets, lengths {sizes:?}, {with_dred} carry DRED",
-        voipc_audio::libopus::version()
+        l4f_audio::libopus::version()
     );
     Ok(())
 }

@@ -1,7 +1,7 @@
 //! The receive side of the bench: the app's mix loop as a driver around the
 //! PRODUCT code, in virtual time.
 //!
-//! Product code driven here (crates/voipc-audio):
+//! Product code driven here (crates/l4f-audio):
 //! - `voice_mix::Lane`: the jitter buffer (clock injected), decode, FEC/PLC,
 //!   the EOT drain and reset, surplus shedding with its crossfades, the lane's
 //!   `SourceChain`; `push_voice` / `end_of_transmission` from the receive path;
@@ -27,15 +27,15 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
+use l4f_audio::jitter::PopKind;
+use l4f_audio::playback::{fill_output, playback_ring};
+use l4f_audio::spatial::{Effect, FLAT};
+use l4f_audio::voice_mix::{wake, Lane, LaneEvents, LaneFrame, Playout, Wake};
 use ringbuf::traits::{Consumer, Observer};
-use voipc_audio::jitter::PopKind;
-use voipc_audio::playback::{fill_output, playback_ring};
-use voipc_audio::spatial::{Effect, FLAT};
-use voipc_audio::voice_mix::{wake, Lane, LaneEvents, LaneFrame, Playout, Wake};
 
 use crate::util::VClock;
 
-const FRAME: usize = voipc_protocol::voice::OPUS_FRAME_SIZE;
+const FRAME: usize = l4f_audio::format::OPUS_FRAME_SIZE;
 
 #[derive(Clone, Debug)]
 pub struct Device {
@@ -171,7 +171,7 @@ pub struct Receiver {
     pub jitter_len: Stat,
     pub cushion_ms: Stat,
     pub ring_ms: Stat,
-    pub jitter_counters: voipc_audio::jitter::JitterCounts,
+    pub jitter_counters: l4f_audio::jitter::JitterCounts,
     target_acc: (f64, u64, u64),
 }
 
@@ -284,7 +284,7 @@ impl Receiver {
     /// `Playout::stream_opened`); the mixer mixes the frame it was about to,
     /// then goes back to waiting.
     pub fn open(&mut self) {
-        voipc_audio::reset_playback_stats();
+        l4f_audio::reset_playback_stats();
         self.playout.stream_opened(self.out_rate);
         self.mix_frame();
         self.outer_top();
@@ -490,7 +490,7 @@ impl Receiver {
         }
         self.jitter_counters = self.sources.values().map(|s| s.jitter().counts()).fold(
             Default::default(),
-            |a: voipc_audio::jitter::JitterCounts, b| voipc_audio::jitter::JitterCounts {
+            |a: l4f_audio::jitter::JitterCounts, b| l4f_audio::jitter::JitterCounts {
                 late_discards: a.late_discards + b.late_discards,
                 late_resyncs: a.late_resyncs + b.late_resyncs,
                 overflow_evictions: a.overflow_evictions + b.overflow_evictions,

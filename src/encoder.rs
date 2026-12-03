@@ -2,10 +2,10 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::format::{OPUS_BITRATE, OPUS_FRAME_SIZE, OPUS_SAMPLE_RATE};
 use anyhow::Result;
 use audiopus::coder::Encoder as OpusEncoder;
 use audiopus::{Application, Channels, SampleRate, Signal};
-use voipc_protocol::voice::{OPUS_BITRATE, OPUS_FRAME_SIZE, OPUS_SAMPLE_RATE};
 
 /// The loss the encoder's in-band FEC is tuned for, in percent. Chosen on
 /// the pinned libopus 1.6.1 by the voice bench (1.15.0).
@@ -123,9 +123,10 @@ pub struct LossReport {
     pub worst_downlink_permille: u16,
 }
 
-/// A path that loses this many packets per thousand is lossy (3 %), here and
-/// in the relay's count of lossy listeners.
-pub const LOSSY_PERMILLE: u16 = voipc_protocol::voice::VOICE_LOSSY_PERMILLE;
+/// A path that loses this many packets per thousand is lossy (3 %). A relay
+/// that counts lossy listeners for [`LossReport`] has to use the same line;
+/// the app checks that at compile time.
+pub const LOSSY_PERMILLE: u16 = 30;
 /// Up to this many listeners the worst one decides; above it, a tenth of
 /// them must be lossy, so one broken link cannot spend a big room's
 /// bandwidth for good.
@@ -344,7 +345,7 @@ impl Encoder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voipc_protocol::voice::OPUS_CBR_PACKET_BYTES;
+    use crate::format::OPUS_CBR_PACKET_BYTES;
 
     /// One 20 ms frame of a test signal at sample offset `n0`.
     fn frame(kind: &str, n0: usize, seed: &mut u32) -> Vec<f32> {

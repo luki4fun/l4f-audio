@@ -18,7 +18,17 @@
 //! This file is mirrored in TypeScript at `client/src/lib/spatial.ts`; the
 //! golden-value tests at the bottom are asserted in both.
 
-use voipc_protocol::types::ProximityMode;
+/// How positions are compared: not at all, on the ground plane, or along all
+/// three axes. An app maps its own channel setting onto this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Everyone sounds the same, wherever they stand.
+    Off,
+    /// Distance on the ground plane (x, y); height is ignored.
+    TwoD,
+    /// Distance along all three axes.
+    ThreeD,
+}
 
 /// Distance (m) inside which a source plays at full volume.
 pub const REF_DIST: f32 = 1.5;
@@ -272,9 +282,9 @@ pub const SILENT: Gains = Gains {
 /// A source dead centre comes out at unity on both channels rather than the
 /// −3 dB a constant-power law would give, so switching a channel to proximity
 /// does not make everyone quieter.
-pub fn gains(mode: ProximityMode, lis: &Listener, src: Option<&Source>) -> Gains {
+pub fn gains(mode: Mode, lis: &Listener, src: Option<&Source>) -> Gains {
     let Some(s) = src else { return FLAT };
-    if mode == ProximityMode::Off {
+    if mode == Mode::Off {
         return FLAT;
     }
     if s.direct {
@@ -285,7 +295,7 @@ pub fn gains(mode: ProximityMode, lis: &Listener, src: Option<&Source>) -> Gains
         };
     }
 
-    let dz = if mode == ProximityMode::ThreeD {
+    let dz = if mode == Mode::ThreeD {
         s.pos[2] - lis.pos[2]
     } else {
         0.0
@@ -341,9 +351,9 @@ pub const TEST_HEIGHT_SECS: f32 = 16.0;
 /// Where the test voice is `t` seconds in, relative to a listener at the
 /// origin facing +y. 2D stays at ear level; 3D adds the height sweep, so the
 /// same orbit gets quieter as the voice climbs or sinks.
-pub fn test_source(mode: ProximityMode, t: f32) -> Source {
+pub fn test_source(mode: Mode, t: f32) -> Source {
     let theta = core::f32::consts::TAU * t / TEST_ORBIT_SECS;
-    let z = if mode == ProximityMode::ThreeD {
+    let z = if mode == Mode::ThreeD {
         TEST_HEIGHT * (core::f32::consts::TAU * t / TEST_HEIGHT_SECS).sin()
     } else {
         0.0
@@ -411,17 +421,13 @@ mod tests {
     #[test]
     fn unplaced_and_off_are_flat() {
         let lis = Listener::default();
-        assert_eq!(gains(ProximityMode::TwoD, &lis, None), FLAT);
-        assert_eq!(gains(ProximityMode::Off, &lis, Some(&at(5.0, 0.0))), FLAT);
+        assert_eq!(gains(Mode::TwoD, &lis, None), FLAT);
+        assert_eq!(gains(Mode::Off, &lis, Some(&at(5.0, 0.0))), FLAT);
     }
 
     #[test]
     fn centre_is_unity_on_both_channels() {
-        let g = gains(
-            ProximityMode::TwoD,
-            &Listener::default(),
-            Some(&at(0.0, 0.0)),
-        );
+        let g = gains(Mode::TwoD, &Listener::default(), Some(&at(0.0, 0.0)));
         assert!(close(g.l, 1.0), "l = {}", g.l);
         assert!(close(g.r, 1.0), "r = {}", g.r);
         assert_eq!(g.lp_a, 1.0);
@@ -429,11 +435,7 @@ mod tests {
 
     #[test]
     fn five_metres_right_pans_right_and_attenuates() {
-        let g = gains(
-            ProximityMode::TwoD,
-            &Listener::default(),
-            Some(&at(5.0, 0.0)),
-        );
+        let g = gains(Mode::TwoD, &Listener::default(), Some(&at(5.0, 0.0)));
         // inverse model at 5 m with ref 1.5: 1.5 / (1.5 + 3.5) = 0.3
         let power = (g.l * g.l + g.r * g.r).sqrt() / core::f32::consts::SQRT_2;
         assert!(close(power, 0.3), "power = {power}");
@@ -443,8 +445,8 @@ mod tests {
     #[test]
     fn left_mirrors_right() {
         let lis = Listener::default();
-        let r = gains(ProximityMode::TwoD, &lis, Some(&at(5.0, 0.0)));
-        let l = gains(ProximityMode::TwoD, &lis, Some(&at(-5.0, 0.0)));
+        let r = gains(Mode::TwoD, &lis, Some(&at(5.0, 0.0)));
+        let l = gains(Mode::TwoD, &lis, Some(&at(-5.0, 0.0)));
         assert!(close(l.l, r.r) && close(l.r, r.l));
     }
 
@@ -455,13 +457,13 @@ mod tests {
             pos: [0.0; 3],
             fwd: [1.0, 0.0],
         };
-        let g = gains(ProximityMode::TwoD, &lis, Some(&at(5.0, 0.0)));
+        let g = gains(Mode::TwoD, &lis, Some(&at(5.0, 0.0)));
         assert!(close(g.l, g.r), "l = {}, r = {}", g.l, g.r);
         // Facing +x, a source at +y is on the listener's left
-        let g = gains(ProximityMode::TwoD, &lis, Some(&at(0.0, 5.0)));
+        let g = gains(Mode::TwoD, &lis, Some(&at(0.0, 5.0)));
         assert!(g.l > g.r * 5.0, "l = {}, r = {}", g.l, g.r);
         // and one at -y on their right
-        let g = gains(ProximityMode::TwoD, &lis, Some(&at(0.0, -5.0)));
+        let g = gains(Mode::TwoD, &lis, Some(&at(0.0, -5.0)));
         assert!(g.r > g.l * 5.0, "l = {}, r = {}", g.l, g.r);
     }
 
@@ -471,28 +473,24 @@ mod tests {
         let mut last = f32::MAX;
         for step in 0..=40 {
             let d = step as f32 * 0.5;
-            let g = gains(ProximityMode::TwoD, &lis, Some(&at(0.0, d)));
+            let g = gains(Mode::TwoD, &lis, Some(&at(0.0, d)));
             let power = (g.l * g.l + g.r * g.r).sqrt();
             assert!(power <= last + 1e-6, "gain rose at {d} m");
             last = power;
         }
         // Silent at and beyond the range, and already fading before it
-        let inside = gains(
-            ProximityMode::TwoD,
-            &lis,
-            Some(&at(0.0, DEFAULT_RANGE - 1.0)),
-        );
+        let inside = gains(Mode::TwoD, &lis, Some(&at(0.0, DEFAULT_RANGE - 1.0)));
         assert!(inside.l > 0.0 && inside.l < 0.05);
         for d in [DEFAULT_RANGE, DEFAULT_RANGE + 10.0] {
-            assert_eq!(gains(ProximityMode::TwoD, &lis, Some(&at(0.0, d))), SILENT);
+            assert_eq!(gains(Mode::TwoD, &lis, Some(&at(0.0, d))), SILENT);
         }
     }
 
     #[test]
     fn bloom_centres_very_close_sources() {
         let lis = Listener::default();
-        let far = gains(ProximityMode::TwoD, &lis, Some(&at(1.4, 0.0)));
-        let near = gains(ProximityMode::TwoD, &lis, Some(&at(0.2, 0.0)));
+        let far = gains(Mode::TwoD, &lis, Some(&at(1.4, 0.0)));
+        let near = gains(Mode::TwoD, &lis, Some(&at(0.2, 0.0)));
         let spread = |g: Gains| (g.r - g.l).abs();
         assert!(
             spread(near) < spread(far),
@@ -507,15 +505,15 @@ mod tests {
             pos: [0.0, 0.0, 100.0],
             ..Source::default()
         };
-        let flat_2d = gains(ProximityMode::TwoD, &lis, Some(&above));
+        let flat_2d = gains(Mode::TwoD, &lis, Some(&above));
         assert!(close(flat_2d.l, 1.0) && close(flat_2d.r, 1.0));
-        assert_eq!(gains(ProximityMode::ThreeD, &lis, Some(&above)), SILENT);
+        assert_eq!(gains(Mode::ThreeD, &lis, Some(&above)), SILENT);
     }
 
     #[test]
     fn direct_sources_bypass_geometry() {
         let g = gains(
-            ProximityMode::ThreeD,
+            Mode::ThreeD,
             &Listener::default(),
             Some(&Source {
                 pos: [500.0, 500.0, 500.0],
@@ -573,9 +571,9 @@ mod tests {
     #[test]
     fn muffle_cuts_volume_and_lowers_the_cutoff() {
         let lis = Listener::default();
-        let clear = gains(ProximityMode::TwoD, &lis, Some(&at(0.0, 0.0)));
+        let clear = gains(Mode::TwoD, &lis, Some(&at(0.0, 0.0)));
         let walled = gains(
-            ProximityMode::TwoD,
+            Mode::TwoD,
             &lis,
             Some(&Source {
                 muffle: MAX_MUFFLE,
@@ -588,7 +586,7 @@ mod tests {
         assert!(close(walled.lp_a, 0.0450), "lp_a = {}", walled.lp_a);
         // A muffle over the maximum is clamped, not extrapolated
         let over = gains(
-            ProximityMode::TwoD,
+            Mode::TwoD,
             &lis,
             Some(&Source {
                 muffle: 200,
@@ -635,9 +633,9 @@ mod tests {
     #[test]
     fn volume_scales_the_result() {
         let lis = Listener::default();
-        let unity = gains(ProximityMode::TwoD, &lis, Some(&at(3.0, 1.0)));
+        let unity = gains(Mode::TwoD, &lis, Some(&at(3.0, 1.0)));
         let half = gains(
-            ProximityMode::TwoD,
+            Mode::TwoD,
             &lis,
             Some(&Source {
                 volume: 0.5,
@@ -650,7 +648,7 @@ mod tests {
     #[test]
     fn a_zero_range_source_is_silent_not_nan() {
         let g = gains(
-            ProximityMode::TwoD,
+            Mode::TwoD,
             &Listener::default(),
             Some(&Source {
                 range: 0.0,
@@ -666,7 +664,7 @@ mod tests {
         (g.l * g.l + g.r * g.r).sqrt() / core::f32::consts::SQRT_2
     }
 
-    fn test_gains(mode: ProximityMode, t: f32) -> Gains {
+    fn test_gains(mode: Mode, t: f32) -> Gains {
         gains(mode, &Listener::default(), Some(&test_source(mode, t)))
     }
 
@@ -674,10 +672,10 @@ mod tests {
     fn test_orbit_is_a_smooth_periodic_three_metre_circle() {
         for step in 0..=64 {
             let t = step as f32 * 0.25;
-            for mode in [ProximityMode::TwoD, ProximityMode::ThreeD] {
+            for mode in [Mode::TwoD, Mode::ThreeD] {
                 let p = test_source(mode, t).pos;
                 assert!(close(p[0].hypot(p[1]), TEST_RADIUS), "radius at {t}");
-                if mode == ProximityMode::TwoD {
+                if mode == Mode::TwoD {
                     assert_eq!(p[2], 0.0, "2d must stay at ear level");
                 } else {
                     assert!(p[2].abs() <= TEST_HEIGHT + 1e-3, "height at {t}");
@@ -703,11 +701,11 @@ mod tests {
             (6.0, -3.0, 0.0),
         ];
         for (t, x, y) in quarters {
-            let p = test_source(ProximityMode::TwoD, t).pos;
+            let p = test_source(Mode::TwoD, t).pos;
             assert!(close(p[0], x) && close(p[1], y), "t = {t}: {p:?}");
         }
         // and it comes back round
-        let p = test_source(ProximityMode::TwoD, TEST_ORBIT_SECS).pos;
+        let p = test_source(Mode::TwoD, TEST_ORBIT_SECS).pos;
         assert!(close(p[0], 0.0) && close(p[1], 3.0));
     }
 
@@ -719,21 +717,17 @@ mod tests {
             (8.0, 0.0),
             (12.0, -TEST_HEIGHT),
         ] {
-            let p = test_source(ProximityMode::ThreeD, t).pos;
+            let p = test_source(Mode::ThreeD, t).pos;
             assert!(close(p[2], z), "t = {t}: z = {}", p[2]);
         }
     }
 
     #[test]
     fn test_pan_flips_at_the_quarters() {
-        for mode in [ProximityMode::TwoD, ProximityMode::ThreeD] {
+        for mode in [Mode::TwoD, Mode::ThreeD] {
             // In 3D the quarters are also 2.8 m up, i.e. 45° above the ear, so
             // the lateral share of the distance — and the pan with it — is smaller
-            let ratio = if mode == ProximityMode::ThreeD {
-                2.5
-            } else {
-                5.0
-            };
+            let ratio = if mode == Mode::ThreeD { 2.5 } else { 5.0 };
             let right = test_gains(mode, 2.0);
             assert!(right.r > right.l * ratio, "{mode:?} at t=2: {right:?}");
             let left = test_gains(mode, 6.0);
@@ -761,22 +755,22 @@ mod tests {
         for step in 0..=32 {
             let t = step as f32 * 0.25;
             assert!(
-                close(power(test_gains(ProximityMode::TwoD, t)), 0.5),
+                close(power(test_gains(Mode::TwoD, t)), 0.5),
                 "2d power at {t}"
             );
-            let p3 = power(test_gains(ProximityMode::ThreeD, t));
+            let p3 = power(test_gains(Mode::ThreeD, t));
             assert!(p3 <= 0.5 + 1e-3 && p3 > 0.25, "3d power {p3} at {t}");
         }
         // Quietest at the top and the bottom of the sweep: 5 m away
         for t in [4.0, 12.0] {
             assert!(
-                close(power(test_gains(ProximityMode::ThreeD, t)), 0.3),
+                close(power(test_gains(Mode::ThreeD, t)), 0.3),
                 "3d power at {t}"
             );
         }
         let mut last = f32::MAX;
         for step in 0..=8 {
-            let p = power(test_gains(ProximityMode::ThreeD, step as f32 * 0.5));
+            let p = power(test_gains(Mode::ThreeD, step as f32 * 0.5));
             assert!(p <= last + 1e-6, "3d power rose while climbing");
             last = p;
         }
@@ -822,7 +816,7 @@ mod tests {
         let mut pcm = [0.0f32; 960];
         // Mid-syllable, so the frame carries real signal
         test_voice_frame(17_000, &mut pcm);
-        let g = test_gains(ProximityMode::TwoD, 2.0);
+        let g = test_gains(Mode::TwoD, 2.0);
         let mut out = vec![0.0f32; 1920];
         let mut st = SourceMixState::default();
         mix_source_stereo(&mut out, &pcm, &mut st, (g.l, g.r), g.lp_a);

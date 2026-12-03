@@ -17,7 +17,7 @@
 //!
 //! The rest is voice_bench's header:
 //! voice_bench — the offline voice yardstick. Drives the PRODUCT code the
-//! app runs (voipc-audio's `voice_send::CaptureChain` and `FrameAssembler`,
+//! app runs (l4f-audio's `voice_send::CaptureChain` and `FrameAssembler`,
 //! `capture::push_input`, `voice_mix::Lane`, `Playout` and `wake`,
 //! `playback::fill_output` and `playback_ring`, the jitter buffer on an
 //! injected clock) through the app's loop order, a seeded network and a
@@ -73,8 +73,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use l4f_audio::echo::EchoReference;
 use serde_json::json;
-use voipc_audio::echo::EchoReference;
 
 use netsim::Profile;
 use queue::{QNet, QProfile, Queues};
@@ -421,7 +421,7 @@ fn run_link(cfg: LinkCfg) -> LinkOut {
                 }
                 // thread::sleep(CAPTURE_POLL) overshoots by a little
                 next_poll = t
-                    + voipc_audio::voice_send::CAPTURE_POLL.as_nanos() as u64
+                    + l4f_audio::voice_send::CAPTURE_POLL.as_nanos() as u64
                     + sched.int(50_000, 500_000) as u64;
             }
             2 => {
@@ -505,7 +505,7 @@ fn to_48k(x: &[f32], rate: u32) -> Vec<f32> {
     if rate == 48_000 {
         return x.to_vec();
     }
-    let mut r = voipc_audio::resample::Resampler::new(rate, 48_000);
+    let mut r = l4f_audio::resample::Resampler::new(rate, 48_000);
     let mut out = Vec::new();
     for c in x.chunks(441) {
         r.process(c, &mut out);
@@ -677,7 +677,7 @@ fn main() {
     let jc = &rx.jitter_counters;
     let counters = json!({
         "bench": "queue_bench",
-        "drives": "product code (voipc-audio voice_send, voice_mix, capture::push_input, playback::fill_output)",
+        "drives": "product code (l4f-audio voice_send, voice_mix, capture::push_input, playback::fill_output)",
         "crypto": "skipped between the simulated ends (AES-GCM is bit-exact)",
         "args": {
             "input": a.input, "echo": a.echo, "speaker": a.speaker, "seconds": a.seconds,

@@ -358,7 +358,7 @@ impl<C: Clock + Clone> Lane<C> {
         let was_playing = !std::mem::replace(&mut self.gap, true);
         let last = std::mem::take(&mut self.last);
         if was_playing && last.abs() > FADE_FLOOR {
-            let mut tail = vec![0.0; voipc_protocol::voice::OPUS_FRAME_SIZE];
+            let mut tail = vec![0.0; crate::format::OPUS_FRAME_SIZE];
             for (i, s) in tail[..LANE_FADE].iter_mut().enumerate() {
                 *s = last * (1.0 - (i + 1) as f32 / LANE_FADE as f32);
             }
@@ -416,7 +416,7 @@ impl<C: Clock + Clone> Lane<C> {
         if !(2..=DRED_MAX_FRAMES).contains(&back) {
             return None;
         }
-        let offset = (back as usize * voipc_protocol::voice::OPUS_FRAME_SIZE) as i32;
+        let offset = (back as usize * crate::format::OPUS_FRAME_SIZE) as i32;
         let reach = match self.dred_from {
             Some((from, reach)) if from == seq => reach,
             _ => {

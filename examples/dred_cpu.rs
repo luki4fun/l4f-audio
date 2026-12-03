@@ -21,9 +21,9 @@ mod util;
 
 use std::time::Instant;
 
-use voipc_audio::decoder::Decoder;
-use voipc_audio::encoder::{Encoder, Protection};
-use voipc_protocol::voice::OPUS_FRAME_SIZE;
+use l4f_audio::decoder::Decoder;
+use l4f_audio::encoder::{Encoder, Protection};
+use l4f_audio::format::OPUS_FRAME_SIZE;
 
 fn stats(name: &str, mut us: Vec<f64>) {
     us.sort_by(|a, b| a.total_cmp(b));
@@ -62,11 +62,7 @@ fn main() -> anyhow::Result<()> {
         .iter()
         .map(|f| &f[..])
         .collect();
-    println!(
-        "{}, {} frames",
-        voipc_audio::libopus::version(),
-        frames.len()
-    );
+    println!("{}, {} frames", l4f_audio::libopus::version(), frames.len());
 
     let mut packets = std::collections::HashMap::new();
     for step in [Protection::Fec, Protection::Dred] {
