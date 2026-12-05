@@ -78,7 +78,14 @@ pub struct JitterCounts {
     pub decays: u64,
     /// Standing surpluses reported by [`JitterBuffer::take_surplus`].
     pub sheds_due: u64,
+    /// Packets that arrived again after their frame had played from a packet: a copy (a
+    /// screen share's sound sends each packet a second time, one frame later, while loss
+    /// is reported) or a network duplicate. Dropped, and never read as lateness.
+    pub late_copies: u64,
 }
+
+/// How many of the last sequences played from a packet a buffer remembers (`played`).
+const PLAYED_MEMORY: usize = 8;
 
 /// Per-user jitter buffer that reorders packets and detects losses.
 ///
@@ -117,6 +124,10 @@ pub struct JitterBuffer<C: Clock = WallClock> {
     /// The target losses grow it to and hold it at (`LOSS_DEPTH` unless a
     /// depth rule set another).
     loss_depth: usize,
+    /// The last sequences played from a packet (a ring): one of them arriving again is a
+    /// copy or a duplicate, not a packet the cushion was too shallow for.
+    played: [Option<u32>; PLAYED_MEMORY],
+    played_at: usize,
     /// Statistics: never read by the buffer itself.
     last_pop: PopKind,
     counts: JitterCounts,
@@ -151,6 +162,8 @@ impl<C: Clock> JitterBuffer<C> {
             min_depth: None,
             deep_pops: 0,
             loss_depth: LOSS_DEPTH,
+            played: [None; PLAYED_MEMORY],
+            played_at: 0,
             last_pop: PopKind::Buffering,
             counts: JitterCounts::default(),
         }
@@ -217,6 +230,11 @@ impl<C: Clock> JitterBuffer<C> {
             // Discard packets we've already played past (wraparound-safe)
             let distance = next.wrapping_sub(sequence);
             if distance > 0 && distance < 1000 {
+                if self.played.contains(&Some(sequence)) {
+                    // Its frame already played from a packet: a copy, not lateness
+                    self.counts.late_copies += 1;
+                    return;
+                }
                 self.late_discards += 1;
                 self.counts.late_discards += 1;
                 if self.late_discards >= MAX_LATE_DISCARDS {
@@ -304,6 +322,8 @@ impl<C: Clock> JitterBuffer<C> {
                 self.plc_run = 0;
             }
             self.next_seq = Some(next.wrapping_add(1));
+            self.played[self.played_at] = Some(next);
+            self.played_at = (self.played_at + 1) % PLAYED_MEMORY;
             self.deep_pops = if self.buffer.len() > self.target_delay + SHED_MARGIN {
                 self.deep_pops.saturating_add(1)
             } else {
@@ -462,6 +482,44 @@ mod tests {
     /// Pretend the quiet/cooldown windows have fully elapsed.
     fn force_quiet(jb: &mut JitterBuffer) {
         jb.last_change = None;
+    }
+
+    /// A copy of a frame already played (a share's sound sends each packet again, one frame
+    /// later, while loss is reported) is dropped as a copy and never read as lateness: the
+    /// cushion does not grow for it. A frame that was concealed and comes late still is.
+    #[test]
+    fn a_late_copy_of_a_played_frame_is_not_lateness() {
+        let mut jb = JitterBuffer::new(2);
+        jb.push(0, vec![10]);
+        jb.push(1, vec![11]);
+        assert!(matches!(jb.pop(), Some(JitterFrame::Ready(_))));
+        assert!(matches!(jb.pop(), Some(JitterFrame::Ready(_))));
+        let target = jb.target_delay;
+        force_quiet(&mut jb);
+        // The copies of 0 and 1 land after both played
+        jb.push(0, vec![10]);
+        jb.push(1, vec![11]);
+        assert_eq!(jb.counts.late_copies, 2);
+        assert_eq!(jb.counts.late_discards, 0);
+        assert_eq!(
+            jb.target_delay, target,
+            "a copy is no reason for a deeper cushion"
+        );
+
+        // 2 and 3 are lost (concealed past), 4 plays; then 2 arrives: real lateness
+        jb.push(4, vec![14]);
+        jb.push(5, vec![15]);
+        assert!(matches!(jb.pop(), Some(JitterFrame::Lost)));
+        assert!(matches!(jb.pop(), Some(JitterFrame::Lost)));
+        assert!(matches!(jb.pop(), Some(JitterFrame::Ready(_))));
+        force_quiet(&mut jb);
+        jb.push(2, vec![12]);
+        assert_eq!(jb.counts.late_discards, 1);
+        assert_eq!(jb.counts.late_copies, 2);
+        assert!(
+            jb.target_delay > target,
+            "a concealed frame coming late still deepens it"
+        );
     }
 
     #[test]

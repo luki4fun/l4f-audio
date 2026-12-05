@@ -497,6 +497,7 @@ impl Receiver {
                 grows: a.grows + b.grows,
                 decays: a.decays + b.decays,
                 sheds_due: a.sheds_due + b.sheds_due,
+                late_copies: a.late_copies + b.late_copies,
             },
         );
 
