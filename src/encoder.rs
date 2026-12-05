@@ -204,6 +204,9 @@ pub struct Encoder {
     follow: Option<ProtectionHandle>,
     /// A step libopus refused, not tried again while it is the one asked for.
     refused: Option<Protection>,
+    /// Channels per frame: 1 (voice, a mono share's sound) or 2 (a stereo share's sound,
+    /// whose frames are interleaved left, right).
+    channels: usize,
 }
 
 impl Encoder {
@@ -230,6 +233,7 @@ impl Encoder {
             step: Protection::Fec,
             follow: None,
             refused: None,
+            channels: 1,
         })
     }
 
@@ -289,8 +293,20 @@ impl Encoder {
     /// silent stretch of a film was 3-byte packets and each frame's length
     /// followed its content (a known soundtrack is recognisable by them).
     pub fn new_screen_audio(bitrate: i32) -> Result<Self> {
-        let mut encoder =
-            OpusEncoder::new(SampleRate::Hz48000, Channels::Mono, Application::Audio)?;
+        Self::screen_audio(bitrate, Channels::Mono)
+    }
+
+    /// [`Encoder::new_screen_audio`] in stereo: a frame is `OPUS_FRAME_SIZE` pairs of
+    /// samples, interleaved left, right (VoIPC row 5.3: a film's, a game's or music's stereo
+    /// image kept, at 128 kbps). Constant bitrate as the mono one, so every packet is
+    /// `bitrate` x 20 ms long. A mono decoder plays such a packet as its downmix; a stereo
+    /// decoder (`Decoder::new_stereo`) keeps the two sides apart.
+    pub fn new_screen_audio_stereo(bitrate: i32) -> Result<Self> {
+        Self::screen_audio(bitrate, Channels::Stereo)
+    }
+
+    fn screen_audio(bitrate: i32, channels: Channels) -> Result<Self> {
+        let mut encoder = OpusEncoder::new(SampleRate::Hz48000, channels, Application::Audio)?;
 
         encoder.set_bitrate(audiopus::Bitrate::BitsPerSecond(bitrate))?;
         encoder.set_vbr(false)?;
@@ -300,18 +316,20 @@ impl Encoder {
             step: Protection::Fec,
             follow: None,
             refused: None,
+            channels: channels as usize,
         })
     }
 
     /// Encode a frame of PCM f32 samples into Opus.
     ///
-    /// `pcm` must contain exactly `OPUS_FRAME_SIZE` (960) samples.
+    /// `pcm` must contain exactly `OPUS_FRAME_SIZE` (960) samples per channel (a stereo
+    /// encoder's interleaved left, right).
     /// Returns the encoded Opus data.
     pub fn encode(&mut self, pcm: &[f32]) -> Result<Vec<u8>> {
-        if pcm.len() != OPUS_FRAME_SIZE {
+        if pcm.len() != OPUS_FRAME_SIZE * self.channels {
             anyhow::bail!(
                 "PCM frame must be exactly {} samples, got {}",
-                OPUS_FRAME_SIZE,
+                OPUS_FRAME_SIZE * self.channels,
                 pcm.len()
             );
         }
@@ -330,16 +348,22 @@ impl Encoder {
                 self.refused = None;
             }
         }
-        // Opus output buffer — 512 bytes handles higher bitrates (e.g. 64kbps screen audio)
+        // Opus output buffer: 512 bytes holds a 20 ms packet up to 204 kbps (a stereo share's
+        // sound at 128 kbps is 320 bytes)
         let mut output = vec![0u8; 512];
         let len = self.inner.encode_float(pcm, &mut output)?;
         output.truncate(len);
         Ok(output)
     }
 
-    /// Returns the expected number of input samples per frame.
+    /// Returns the expected number of input samples per frame, per channel.
     pub fn frame_size(&self) -> usize {
         OPUS_FRAME_SIZE
+    }
+
+    /// Channels per frame: 2 for [`Encoder::new_screen_audio_stereo`], else 1.
+    pub fn channels(&self) -> usize {
+        self.channels
     }
 
     /// Returns the expected sample rate.
@@ -446,6 +470,71 @@ mod tests {
             vec![BITRATE as usize * 20 / 1000 / 8],
             "packet lengths seen (length: count): {sizes:?}"
         );
+    }
+
+    /// VoIPC row 5.3: a stereo share's sound is one length per packet too (320 bytes at
+    /// 128 kbps, sound or silence), and its two sides stay apart: a tone on the left only
+    /// decodes, through a stereo decoder, with the right side far below it, and the other way.
+    #[test]
+    fn a_stereo_share_sound_keeps_its_sides_at_one_packet_length() {
+        use audiopus::coder::Decoder as OpusDecoder;
+        use audiopus::{packet::Packet, MutSignals};
+        const BITRATE: i32 = 128_000;
+        let mut enc = Encoder::new_screen_audio_stereo(BITRATE).unwrap();
+        assert_eq!(enc.channels(), 2);
+        // A mono frame is refused: the encoder takes pairs
+        assert!(enc.encode(&[0.0; OPUS_FRAME_SIZE]).is_err());
+        let mut dec = OpusDecoder::new(SampleRate::Hz48000, Channels::Stereo).unwrap();
+        let mut seed = 3u32;
+        let mut sizes = std::collections::BTreeMap::<usize, usize>::new();
+        // (left, right) per stretch: left only, right only, both, silence
+        let mut sides = Vec::new();
+        let mut n = 0usize;
+        for (l, r) in [
+            ("voiced", "silence"),
+            ("silence", "voiced"),
+            ("fricative", "clipped"),
+            ("silence", "silence"),
+        ] {
+            let (mut el, mut er) = (0.0f64, 0.0f64);
+            for k in 0..25 {
+                let left = frame(l, n, &mut seed);
+                let right = frame(r, n, &mut seed);
+                let pcm: Vec<f32> = left
+                    .iter()
+                    .zip(&right)
+                    .flat_map(|(a, b)| [*a, *b])
+                    .collect();
+                let pkt = enc.encode(&pcm).unwrap();
+                *sizes.entry(pkt.len()).or_default() += 1;
+                let mut out = vec![0.0f32; 2 * OPUS_FRAME_SIZE];
+                let got = dec
+                    .decode_float(
+                        Some(Packet::try_from(&pkt[..]).unwrap()),
+                        MutSignals::try_from(&mut out[..]).unwrap(),
+                        false,
+                    )
+                    .unwrap();
+                assert_eq!(got, OPUS_FRAME_SIZE);
+                // past the codec's start-up
+                if k >= 5 {
+                    for p in out.as_chunks::<2>().0 {
+                        el += (p[0] as f64).powi(2);
+                        er += (p[1] as f64).powi(2);
+                    }
+                }
+                n += OPUS_FRAME_SIZE;
+            }
+            sides.push((el, er));
+        }
+        assert_eq!(
+            sizes.keys().copied().collect::<Vec<_>>(),
+            vec![BITRATE as usize * 20 / 1000 / 8],
+            "packet lengths seen (length: count): {sizes:?}"
+        );
+        let db = |a: f64, b: f64| 10.0 * (a / b.max(1e-12)).log10();
+        assert!(db(sides[0].0, sides[0].1) > 30.0, "left only: {sides:?}");
+        assert!(db(sides[1].1, sides[1].0) > 30.0, "right only: {sides:?}");
     }
 
     /// The talk of `every_voice_packet_has_the_same_length`, frame by frame.
