@@ -4,10 +4,10 @@
 //! The app's `voice_mixer_task` (client/src-tauri/src/network.rs) and the voice
 //! bench (`examples/voice_bench`) both run this code, so what the bench
 //! measures is what ships. What lives here:
-//! - [`Lane`]: one remote stream (a talker's voice, or a screen share's audio):
-//!   its jitter buffer and decoder, the drain after an end of transmission,
-//!   FEC/PLC concealment, surplus shedding with its crossfade, and the lane's
-//!   render chain.
+//! - [`Lane`]: one remote stream (a talker's voice, or a screen share's audio,
+//!   mono or stereo): its jitter buffer and decoder, the drain after an end of
+//!   transmission, FEC/PLC concealment, surplus shedding with its crossfade,
+//!   and the lane's render chain.
 //! - [`Playout`]: the playback ring's cushion, sized from the device's own
 //!   callbacks over a rolling statistics window; the output limiter; the
 //!   hand-over of what plays to the echo canceller; the per-channel
@@ -29,7 +29,7 @@ use ringbuf::traits::{Observer, Producer};
 use crate::clock::{Clock, WallClock};
 use crate::decoder::Decoder;
 use crate::jitter::{JitterBuffer, JitterFrame, PopKind, LOSS_DEPTH};
-use crate::mixer::{crossfade_into, Limiter, SourceChain};
+use crate::mixer::{crossfade_frames, crossfade_into, Limiter, SourceChain};
 use crate::resample::Resampler;
 
 /// Least cushion kept in the playback ring, in 20ms frames. Also what is
@@ -112,7 +112,8 @@ pub enum LaneFrame {
     /// `drained`) the tail of a transmission has just played out. The caller
     /// closes the lane's chain (`lane.chain.stop(.., drained, ..)`).
     Silent { drained: bool },
-    /// A decoded or concealed 20 ms mono frame, any shed crossfade applied.
+    /// A decoded or concealed 20 ms frame, any shed crossfade applied: mono,
+    /// or interleaved left, right on a stereo lane ([`Lane::channels`]).
     Pcm(Vec<f32>),
     /// The decoder failed on this frame; nothing is played for it.
     Error(anyhow::Error),
@@ -146,9 +147,9 @@ pub struct Lane<C: Clock + Clone = WallClock> {
     newest: Option<u32>,
     /// Nothing played last frame: the next frame fades in.
     gap: bool,
-    /// The last sample this lane played (mono, before its chain): where a
-    /// fade-out starts.
-    last: f32,
+    /// The last sample this lane played in each channel (before its chain;
+    /// a mono lane uses the first): where a fade-out starts.
+    last: [f32; 2],
     /// A fade-out tail just played; the `Silent` it stood in for is owed.
     stop_owed: Option<bool>,
     last_activity: Instant,
@@ -167,6 +168,8 @@ pub struct Lane<C: Clock + Clone = WallClock> {
     dred_from: Option<(u32, i32)>,
     /// Recent share packets' sender times by sequence (`push_screen_at`, `playing`).
     sent: std::collections::VecDeque<(u32, u32)>,
+    /// Channels per frame: 1, or 2 for a stereo share lane ([`Lane::stereo_with_clock`]).
+    channels: usize,
 }
 
 impl Lane {
@@ -179,15 +182,28 @@ impl Lane {
 impl<C: Clock + Clone> Lane<C> {
     /// [`Lane::new`] on the given clock.
     pub fn with_clock(clock: C) -> anyhow::Result<Self> {
+        Self::with_decoder(clock, Decoder::new()?)
+    }
+
+    /// A screen share's sound in stereo (VoIPC row 5.3), on the given clock: its frames come
+    /// out as interleaved pairs, left, right ([`LaneFrame::Pcm`]), for
+    /// [`SourceChain::render_stereo`]. A mono packet (an older sharer's) plays on both sides.
+    /// Fed with [`Lane::push_screen`] / [`Lane::push_screen_at`] only: never a voice.
+    pub fn stereo_with_clock(clock: C) -> anyhow::Result<Self> {
+        Self::with_decoder(clock, Decoder::new_stereo()?)
+    }
+
+    fn with_decoder(clock: C, decoder: Decoder) -> anyhow::Result<Self> {
         Ok(Self {
             jitter: JitterBuffer::with_clock(LANE_START_DELAY, clock.clone()),
-            decoder: Decoder::new()?,
+            channels: decoder.channels(),
+            decoder,
             eot_received: false,
             eot_sequenced: false,
             phrase_end: None,
             newest: None,
             gap: true,
-            last: 0.0,
+            last: [0.0; 2],
             stop_owed: None,
             last_activity: clock.now(),
             chain: SourceChain::default(),
@@ -301,6 +317,11 @@ impl<C: Clock + Clone> Lane<C> {
         self.clock.now().duration_since(self.last_activity) < SOURCE_IDLE_PRUNE
     }
 
+    /// Channels per frame this lane plays: 2 for a stereo share lane, else 1.
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
     /// This lane's jitter buffer (statistics).
     pub fn jitter(&self) -> &JitterBuffer<C> {
         &self.jitter
@@ -343,12 +364,12 @@ impl<C: Clock + Clone> Lane<C> {
             Ok(pcm) => pcm,
             Err(e) => {
                 self.gap = true; // nothing plays for it: the next frame fades in
-                self.last = 0.0;
+                self.last = [0.0; 2];
                 return LaneFrame::Error(e);
             }
         };
         if let Some(dropped) = self.shed.take() {
-            crossfade_into(&dropped, &mut pcm);
+            self.crossfade(&dropped, &mut pcm);
         }
         // A stream that never pauses has no reset to lose latency at, so a
         // standing surplus is shed here instead. Both frames are decoded so
@@ -361,7 +382,7 @@ impl<C: Clock + Clone> Lane<C> {
             if let Some(Ok(mut next)) = self.jitter.pop().map(|f| self.decode(f, events)) {
                 let energy = |pcm: &[f32]| pcm.iter().map(|s| s * s).sum::<f32>();
                 if energy(&next) > energy(&pcm) {
-                    crossfade_into(&pcm, &mut next);
+                    self.crossfade(&pcm, &mut next);
                     pcm = next;
                     events.surplus_kept_second();
                 } else {
@@ -370,14 +391,30 @@ impl<C: Clock + Clone> Lane<C> {
             }
         }
         // Starting after silence: the first sample is wherever the waveform is
+        let ch = self.channels;
         if std::mem::take(&mut self.gap) {
-            let n = LANE_FADE.min(pcm.len());
-            for (i, s) in pcm[..n].iter_mut().enumerate() {
-                *s *= i as f32 / LANE_FADE as f32;
+            let n = LANE_FADE.min(pcm.len() / ch);
+            for (i, frame) in pcm[..n * ch].chunks_exact_mut(ch).enumerate() {
+                for s in frame {
+                    *s *= i as f32 / LANE_FADE as f32;
+                }
             }
         }
-        self.last = pcm.last().copied().unwrap_or(0.0);
+        self.last = [0.0; 2];
+        if let Some(frame) = pcm.len().checked_sub(ch).map(|at| &pcm[at..]) {
+            self.last[..ch].copy_from_slice(frame);
+        }
         LaneFrame::Pcm(pcm)
+    }
+
+    /// A shed frame faded into the one kept: sample by sample on a mono lane, pair by pair
+    /// (both sides at once) on a stereo one.
+    fn crossfade(&self, from: &[f32], into: &mut [f32]) {
+        if self.channels == 1 {
+            crossfade_into(from, into);
+        } else {
+            crossfade_frames(from, into, self.channels);
+        }
     }
 
     /// Nothing to play this frame. A lane that was playing stops
@@ -388,10 +425,13 @@ impl<C: Clock + Clone> Lane<C> {
     fn stop(&mut self, drained: bool) -> LaneFrame {
         let was_playing = !std::mem::replace(&mut self.gap, true);
         let last = std::mem::take(&mut self.last);
-        if was_playing && last.abs() > FADE_FLOOR {
-            let mut tail = vec![0.0; crate::format::OPUS_FRAME_SIZE];
-            for (i, s) in tail[..LANE_FADE].iter_mut().enumerate() {
-                *s = last * (1.0 - (i + 1) as f32 / LANE_FADE as f32);
+        let ch = self.channels;
+        if was_playing && last[..ch].iter().any(|s| s.abs() > FADE_FLOOR) {
+            let mut tail = vec![0.0; crate::format::OPUS_FRAME_SIZE * ch];
+            for (i, frame) in tail[..LANE_FADE * ch].chunks_exact_mut(ch).enumerate() {
+                for (s, last) in frame.iter_mut().zip(last) {
+                    *s = last * (1.0 - (i + 1) as f32 / LANE_FADE as f32);
+                }
             }
             self.stop_owed = Some(drained);
             return LaneFrame::Pcm(tail);
@@ -881,6 +921,129 @@ mod tests {
         assert_eq!(lane.playing(), Some(1_060));
         pcm(lane.next_frame(&mut t)).unwrap();
         assert_eq!(lane.playing(), None);
+    }
+
+    /// A share's stereo packets (`Encoder::new_screen_audio_stereo`): one tone, `left` and
+    /// `right` times it on each side.
+    fn stereo_packets(n: usize, left: f32, right: f32) -> Vec<Vec<u8>> {
+        let mut enc = Encoder::new_screen_audio_stereo(128_000).unwrap();
+        (0..n)
+            .map(|i| {
+                let pcm: Vec<f32> = (0..960)
+                    .flat_map(|k| {
+                        let s = 0.3 * ((i * 960 + k) as f32 * 0.03).sin();
+                        [s * left, s * right]
+                    })
+                    .collect();
+                enc.encode(&pcm).unwrap()
+            })
+            .collect()
+    }
+
+    /// Energy of each side of interleaved frames.
+    fn sides(frames: &[Vec<f32>]) -> (f64, f64) {
+        let (mut l, mut r) = (0.0f64, 0.0f64);
+        for f in frames {
+            for p in f.as_chunks::<2>().0 {
+                l += (p[0] as f64).powi(2);
+                r += (p[1] as f64).powi(2);
+            }
+        }
+        (l, r)
+    }
+
+    /// VoIPC row 5.3: a stereo share lane plays its two sides apart, as interleaved pairs;
+    /// a mono packet (an older sharer's) plays the same on both sides.
+    #[test]
+    fn a_stereo_share_lane_keeps_its_sides_and_plays_mono_on_both() {
+        let mut lane = Lane::stereo_with_clock(TestClock::new()).unwrap();
+        assert_eq!(lane.channels(), 2);
+        let mut t = Tally::default();
+        for (i, p) in stereo_packets(6, 1.0, 0.0).into_iter().enumerate() {
+            lane.push_screen(i as u32, p);
+        }
+        let frames: Vec<_> = (0..6)
+            .map(|_| pcm(lane.next_frame(&mut t)).unwrap())
+            .collect();
+        assert!(frames.iter().all(|f| f.len() == 2 * 960));
+        let (l, r) = sides(&frames[1..]);
+        assert!(
+            l > 1.0 && 10.0 * (l / r.max(1e-12)).log10() > 30.0,
+            "left only: {l} / {r}"
+        );
+        assert_eq!(t.ready, 6);
+        // An older sharer's mono packets: both sides alike
+        for (i, p) in packets(6).into_iter().enumerate() {
+            lane.push_screen(6 + i as u32, p);
+        }
+        let frames: Vec<_> = (0..6)
+            .map(|_| pcm(lane.next_frame(&mut t)).unwrap())
+            .collect();
+        for f in &frames[2..] {
+            for p in f.as_chunks::<2>().0 {
+                assert!((p[0] - p[1]).abs() < 1e-4, "{p:?}");
+            }
+        }
+        let (l, r) = sides(&frames[2..]);
+        assert!(
+            l > 1.0 && (l / r - 1.0).abs() < 0.01,
+            "mono on both: {l} / {r}"
+        );
+    }
+
+    /// A stereo lane fades in pair by pair after a gap, and where it stops mid-waveform each
+    /// side decays from its own last sample over 2 ms, then the stop is owed.
+    #[test]
+    fn a_stereo_lane_fades_each_side_in_and_out() {
+        let p = stereo_packets(3, 1.0, -0.5);
+        let mut lane = Lane::stereo_with_clock(TestClock::new()).unwrap();
+        let mut reference = Decoder::new_stereo().unwrap();
+        let mut t = Tally::default();
+        lane.push_screen(0, p[0].clone());
+        lane.push_screen(1, p[1].clone());
+        let first = pcm(lane.next_frame(&mut t)).unwrap();
+        let whole = reference.decode(&p[0]).unwrap();
+        for k in [0usize, 10, 48, 95, 96, 400] {
+            let w = if k < LANE_FADE {
+                k as f32 / LANE_FADE as f32
+            } else {
+                1.0
+            };
+            for c in 0..2 {
+                assert!(
+                    (first[2 * k + c] - whole[2 * k + c] * w).abs() < 1e-6,
+                    "frame {k} side {c}"
+                );
+            }
+        }
+        let second = pcm(lane.next_frame(&mut t)).unwrap();
+        // Nothing more comes: concealment bridges the stall, then a tail, then the stop
+        let mut before = second;
+        let tail = loop {
+            match lane.next_frame(&mut t) {
+                LaneFrame::Pcm(f) if f[2 * LANE_FADE..].iter().all(|s| *s == 0.0) => break f,
+                LaneFrame::Pcm(f) => before = f,
+                _ => panic!("the lane stopped without a tail"),
+            }
+        };
+        let last = [before[2 * 960 - 2], before[2 * 960 - 1]];
+        assert!(
+            last[0].abs() > 1e-3 && last[1].abs() > 1e-3,
+            "the test needs both sides mid-waveform: {last:?}"
+        );
+        for c in 0..2 {
+            assert!((tail[c] - last[c] * (1.0 - 1.0 / LANE_FADE as f32)).abs() < 1e-6);
+            let side: Vec<f32> = tail[..2 * LANE_FADE]
+                .iter()
+                .skip(c)
+                .step_by(2)
+                .copied()
+                .collect();
+            for w in side.windows(2) {
+                assert!(w[1].abs() <= w[0].abs(), "the decay only falls");
+            }
+        }
+        assert!(matches!(lane.next_frame(&mut t), LaneFrame::Silent { .. }));
     }
 
     /// A lane that stops mid-waveform fades out from its last sample over

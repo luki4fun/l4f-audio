@@ -140,6 +140,8 @@ impl Drop for Dred {
 pub struct Decoder {
     st: NonNull<ffi::OpusDecoder>,
     dred: Option<Dred>,
+    /// Channels per decoded frame: 1, or 2 ([`Decoder::new_stereo`], interleaved left, right).
+    channels: usize,
 }
 
 // SAFETY: an OpusDecoder (and the DRED decoder and data beside it) is plain
@@ -155,10 +157,22 @@ impl Decoder {
 
     /// A decoder with another complexity than [`DECODER_COMPLEXITY`].
     pub fn with_complexity(complexity: i32) -> Result<Self> {
+        Self::create(complexity, Channels::Mono)
+    }
+
+    /// A two-channel decoder for a share's sound (VoIPC row 5.3): every frame comes out as
+    /// `OPUS_FRAME_SIZE` interleaved pairs, left, right. A stereo packet keeps its sides; a
+    /// mono one (an older sharer's) plays the same on both. Its concealment and in-band FEC
+    /// work on both sides; DRED is voice's and never asked of it.
+    pub fn new_stereo() -> Result<Self> {
+        Self::create(DECODER_COMPLEXITY, Channels::Stereo)
+    }
+
+    fn create(complexity: i32, channels: Channels) -> Result<Self> {
         let mut code = ffi::OPUS_OK;
-        // SAFETY: 48 kHz mono is a valid configuration; `code` outlives the call.
+        // SAFETY: 48 kHz mono or stereo is a valid configuration; `code` outlives the call.
         let st = unsafe {
-            ffi::opus_decoder_create(SampleRate::Hz48000 as i32, Channels::Mono as i32, &mut code)
+            ffi::opus_decoder_create(SampleRate::Hz48000 as i32, channels as i32, &mut code)
         };
         let st = match NonNull::new(st) {
             Some(st) if code == ffi::OPUS_OK => st,
@@ -169,7 +183,11 @@ impl Decoder {
             }
             None => return Err(audiopus::Error::from(ErrorCode::from(code)).into()),
         };
-        let decoder = Self { st, dred: None };
+        let decoder = Self {
+            st,
+            dred: None,
+            channels: channels as usize,
+        };
         if complexity != 0 {
             // SAFETY: a live decoder; OPUS_SET_COMPLEXITY takes one opus_int32.
             try_map_opus_error(unsafe {
@@ -183,8 +201,13 @@ impl Decoder {
         Ok(decoder)
     }
 
+    /// Channels per decoded frame (2: interleaved left, right).
+    pub fn channels(&self) -> usize {
+        self.channels
+    }
+
     fn decode_inner(&mut self, opus_data: Option<&[u8]>, fec: bool) -> Result<Vec<f32>> {
-        let mut output = vec![0.0f32; OPUS_FRAME_SIZE];
+        let mut output = vec![0.0f32; OPUS_FRAME_SIZE * self.channels];
         let packet = opus_data.map(Packet::try_from).transpose()?;
         let (data, len) = match &packet {
             Some(p) => (p.as_ptr(), p.i32_len()),
@@ -194,25 +217,26 @@ impl Decoder {
             let mut signals = MutSignals::try_from(&mut output)?;
             // SAFETY: a live decoder; `data` is `len` readable bytes or null
             // with 0 (a loss); `signals` has room for the frame size passed
-            // (mono, so one sample per frame position).
+            // in every channel (the size counts frame positions, each one
+            // sample per channel).
             try_map_opus_error(unsafe {
                 ffi::opus_decode_float(
                     self.st.as_ptr(),
                     data,
                     len,
                     signals.as_mut_ptr(),
-                    signals.i32_len(),
+                    signals.i32_len() / self.channels as i32,
                     fec as i32,
                 )
             })?
         };
-        output.truncate(samples as usize);
+        output.truncate(samples as usize * self.channels);
         Ok(output)
     }
 
     /// Decode an Opus packet into PCM f32 samples.
     ///
-    /// Returns exactly `OPUS_FRAME_SIZE` (960) samples.
+    /// Returns exactly `OPUS_FRAME_SIZE` (960) samples per channel.
     pub fn decode(&mut self, opus_data: &[u8]) -> Result<Vec<f32>> {
         self.decode_inner(Some(opus_data), false)
     }
@@ -283,9 +307,10 @@ impl Decoder {
             anyhow::bail!("no DRED reaches {offset} samples back (reach {reach})");
         }
         let dred = self.dred.as_ref().expect("reach > 0");
-        let mut output = vec![0.0f32; OPUS_FRAME_SIZE];
+        let mut output = vec![0.0f32; OPUS_FRAME_SIZE * self.channels];
         // SAFETY: a live decoder and a DRED parsed into `dred.data`; `output`
-        // has room for the OPUS_FRAME_SIZE samples asked for (mono).
+        // has room for the OPUS_FRAME_SIZE frame positions asked for in every
+        // channel.
         let samples = try_map_opus_error(unsafe {
             dred_ffi::opus_decoder_dred_decode_float(
                 self.st.as_ptr(),
@@ -295,7 +320,7 @@ impl Decoder {
                 OPUS_FRAME_SIZE as i32,
             )
         })?;
-        output.truncate(samples as usize);
+        output.truncate(samples as usize * self.channels);
         Ok(output)
     }
 }

@@ -663,6 +663,40 @@ impl SourceChain {
         self.mix.gain_r = target.1;
     }
 
+    /// Render one frame of a stereo lane (a share's sound, VoIPC row 5.3) into the
+    /// interleaved stereo mix: `pcm` is interleaved left, right; its left side goes to the
+    /// left times `target.0`, its right to the right times `target.1`, ramped across the
+    /// frame as [`SourceChain::render`] ramps, so a placement pans the pair as a balance and
+    /// never folds it to mono. No effect, muffle or room: a share is never given one.
+    pub fn render_stereo(&mut self, out: &mut [f32], pcm: &[f32], target: (f32, f32)) {
+        let n = (pcm.len() / 2).min(out.len() / 2);
+        if n == 0 {
+            self.mix.gain_l = target.0;
+            self.mix.gain_r = target.1;
+            return;
+        }
+        if !self.mix.primed {
+            self.mix.gain_l = target.0;
+            self.mix.gain_r = target.1;
+            self.mix.primed = true;
+        }
+        let step_l = (target.0 - self.mix.gain_l) / n as f32;
+        let step_r = (target.1 - self.mix.gain_r) / n as f32;
+        let (mut gl, mut gr) = (self.mix.gain_l, self.mix.gain_r);
+        let mut sum = 0.0f32;
+        for i in 0..n {
+            let (l, r) = (pcm[2 * i], pcm[2 * i + 1]);
+            sum += 0.5 * (l * l + r * r);
+            out[2 * i] += l * gl;
+            out[2 * i + 1] += r * gr;
+            gl += step_l;
+            gr += step_r;
+        }
+        self.mix.level = (sum / n as f32).sqrt();
+        self.mix.gain_l = target.0;
+        self.mix.gain_r = target.1;
+    }
+
     /// Render one frame of our own microphone, in place and mono, on its way
     /// out. The same chain in the same order as a lane coming in.
     pub fn render_mono(
@@ -838,6 +872,20 @@ pub fn crossfade_into(from: &[f32], into: &mut [f32]) {
     for i in 0..n {
         let w = i as f32 / n as f32;
         into[i] = from[i] * (1.0 - w) + into[i] * w;
+    }
+}
+
+/// [`crossfade_into`] over interleaved frames of `channels` samples: every channel of a
+/// frame gets the same weight, over [`SHED_XFADE`] frames (a stereo lane's shed).
+pub fn crossfade_frames(from: &[f32], into: &mut [f32], channels: usize) {
+    let n = SHED_XFADE
+        .min(from.len() / channels)
+        .min(into.len() / channels);
+    for i in 0..n {
+        let w = i as f32 / n as f32;
+        for c in i * channels..(i + 1) * channels {
+            into[c] = from[c] * (1.0 - w) + into[c] * w;
+        }
     }
 }
 
@@ -1191,6 +1239,53 @@ fn reverb_water(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stereo lane's shed fades pair by pair: both sides of a frame take one weight,
+    /// over `SHED_XFADE` frames (per sample, the right side would lead the left).
+    #[test]
+    fn a_stereo_crossfade_weighs_both_sides_of_a_frame_alike() {
+        let from: Vec<f32> = (0..960).flat_map(|_| [1.0f32, 1.0]).collect();
+        let mut into = vec![0.0f32; 2 * 960];
+        crossfade_frames(&from, &mut into, 2);
+        for (f, p) in into.as_chunks::<2>().0.iter().enumerate() {
+            let want = if f < SHED_XFADE {
+                1.0 - f as f32 / SHED_XFADE as f32
+            } else {
+                0.0
+            };
+            assert_eq!(*p, [want, want], "frame {f}");
+        }
+    }
+
+    /// VoIPC row 5.3: a stereo lane's left side goes to the left and its right to the
+    /// right, each times its own gain (a placement is a balance, never a fold to mono), and
+    /// a gain change ramps across the frame.
+    #[test]
+    fn a_stereo_lane_renders_each_side_to_its_own_and_ramps_its_gains() {
+        let mut chain = SourceChain::default();
+        let pcm: Vec<f32> = (0..960).flat_map(|_| [0.5f32, -0.25]).collect();
+        let mut out = vec![0.0f32; 2 * 960];
+        chain.render_stereo(&mut out, &pcm, (1.0, 0.5));
+        // The first frame jumps to its gains
+        assert!(out.as_chunks::<2>().0.iter().all(|p| *p == [0.5, -0.125]));
+        let mut out = vec![0.0f32; 2 * 960];
+        chain.render_stereo(&mut out, &pcm, (0.0, 1.0));
+        // Then ramps: the left falls from 1 to 0, the right climbs from 0.5 to 1
+        assert_eq!(out[0], 0.5);
+        assert!((out[2 * 480] - 0.25).abs() < 1e-3, "{}", out[2 * 480]);
+        assert!((out[2 * 959] - 0.5 / 960.0).abs() < 1e-4);
+        assert!(
+            (out[2 * 480 + 1] + 0.1875).abs() < 1e-3,
+            "{}",
+            out[2 * 480 + 1]
+        );
+        assert!(out[1] > -0.126 && out[2 * 959 + 1] < -0.249);
+        // A side that is silent stays silent: nothing crosses over
+        let left_only: Vec<f32> = (0..960).flat_map(|_| [0.5f32, 0.0]).collect();
+        let mut out = vec![0.0f32; 2 * 960];
+        chain.render_stereo(&mut out, &left_only, (1.0, 1.0));
+        assert!(out.as_chunks::<2>().0.iter().all(|p| p[1] == 0.0));
+    }
 
     #[test]
     fn mix_two_streams() {
