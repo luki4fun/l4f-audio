@@ -464,6 +464,12 @@ impl<C: Clock> JitterBuffer<C> {
         self.target_delay
     }
 
+    /// The sequence the buffer last played from a packet (`None`: none yet). A concealed
+    /// frame is not one: it played nobody's packet.
+    pub fn last_played(&self) -> Option<u32> {
+        self.played[(self.played_at + PLAYED_MEMORY - 1) % PLAYED_MEMORY]
+    }
+
     /// Which way the last [`JitterBuffer::pop`] went.
     pub fn last_pop(&self) -> PopKind {
         self.last_pop

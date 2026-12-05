@@ -118,6 +118,10 @@ pub enum LaneFrame {
     Error(anyhow::Error),
 }
 
+/// How many share packets' sender times a lane keeps (`Lane::playing`): more than its deepest
+/// cushion holds.
+const SENT_MEMORY: usize = 64;
+
 /// One remote audio stream feeding the mixer: voice per session, or a
 /// screen-share audio stream.
 pub struct Lane<C: Clock + Clone = WallClock> {
@@ -161,6 +165,8 @@ pub struct Lane<C: Clock + Clone = WallClock> {
     /// many samples back it reaches (0: it carries none). A run of lost
     /// frames is rebuilt from one parse of the packet behind it.
     dred_from: Option<(u32, i32)>,
+    /// Recent share packets' sender times by sequence (`push_screen_at`, `playing`).
+    sent: std::collections::VecDeque<(u32, u32)>,
 }
 
 impl Lane {
@@ -188,6 +194,7 @@ impl<C: Clock + Clone> Lane<C> {
             shed: None,
             fec: true,
             dred_from: None,
+            sent: std::collections::VecDeque::new(),
             clock,
         })
     }
@@ -224,6 +231,30 @@ impl<C: Clock + Clone> Lane<C> {
     pub fn push_screen(&mut self, sequence: u32, opus: Vec<u8>) {
         self.jitter.push(sequence, opus);
         self.last_activity = self.clock.now();
+    }
+
+    /// [`Lane::push_screen`] with the packet's sender time (ms on the sharer's share
+    /// clock), which [`Lane::playing`] reports once its frame plays.
+    pub fn push_screen_at(&mut self, sequence: u32, opus: Vec<u8>, sent_ms: u32) {
+        self.sent.push_back((sequence, sent_ms));
+        if self.sent.len() > SENT_MEMORY {
+            self.sent.pop_front();
+        }
+        self.push_screen(sequence, opus);
+    }
+
+    /// The sender time of the frame this lane played last from a packet (`None`: none, or
+    /// no sender time was given for it). Read right after [`Lane::next_frame`], it is the
+    /// sender time now going out, before the output's own latency: the playout delay a
+    /// viewer holds a share's picture to (VoIPC row 5.6). The time is the sender's
+    /// unauthenticated hint; the caller bounds what it does with it.
+    pub fn playing(&self) -> Option<u32> {
+        let seq = self.jitter.last_played()?;
+        self.sent
+            .iter()
+            .rev()
+            .find(|(s, _)| *s == seq)
+            .map(|&(_, t)| t)
     }
 
     /// The sender said its phrase ended, without saying where (a 1.14
@@ -831,6 +862,30 @@ mod tests {
     /// A lane that stops mid-waveform fades out from its last sample over
     /// 2 ms, through one more frame, and owes the stop to the frame after;
     /// the first frame after the gap fades in from zero.
+    /// VoIPC row 5.6: a share lane says the sender time of the frame it plays now; a
+    /// concealed frame is nobody's, so the last played one stands; no sender time, no answer.
+    #[test]
+    fn a_share_lane_reports_the_sender_time_it_plays() {
+        let mut lane = Lane::with_clock(TestClock::new()).unwrap();
+        let mut t = Tally::default();
+        assert_eq!(lane.playing(), None);
+        let p = packets(6);
+        for (i, packet) in p.iter().enumerate().take(4) {
+            lane.push_screen_at(i as u32, packet.clone(), 1_000 + 20 * i as u32);
+        }
+        pcm(lane.next_frame(&mut t)).unwrap();
+        assert_eq!(lane.playing(), Some(1_000));
+        pcm(lane.next_frame(&mut t)).unwrap();
+        assert_eq!(lane.playing(), Some(1_020));
+        // A packet given without its sender time is played, and says none
+        lane.push_screen(4, p[4].clone());
+        pcm(lane.next_frame(&mut t)).unwrap();
+        pcm(lane.next_frame(&mut t)).unwrap();
+        assert_eq!(lane.playing(), Some(1_060));
+        pcm(lane.next_frame(&mut t)).unwrap();
+        assert_eq!(lane.playing(), None);
+    }
+
     #[test]
     fn a_lane_fades_out_and_back_in() {
         let mut lane = Lane::with_clock(TestClock::new()).unwrap();
