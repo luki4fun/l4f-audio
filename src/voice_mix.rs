@@ -859,9 +859,6 @@ mod tests {
             .collect()
     }
 
-    /// A lane that stops mid-waveform fades out from its last sample over
-    /// 2 ms, through one more frame, and owes the stop to the frame after;
-    /// the first frame after the gap fades in from zero.
     /// VoIPC row 5.6: a share lane says the sender time of the frame it plays now; a
     /// concealed frame is nobody's, so the last played one stands; no sender time, no answer.
     #[test]
@@ -886,6 +883,9 @@ mod tests {
         assert_eq!(lane.playing(), None);
     }
 
+    /// A lane that stops mid-waveform fades out from its last sample over
+    /// 2 ms, through one more frame, and owes the stop to the frame after;
+    /// the first frame after the gap fades in from zero.
     #[test]
     fn a_lane_fades_out_and_back_in() {
         let mut lane = Lane::with_clock(TestClock::new()).unwrap();
