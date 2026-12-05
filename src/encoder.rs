@@ -283,11 +283,17 @@ impl Encoder {
     ///
     /// Uses `Application::Audio` mode (optimized for music and mixed content)
     /// rather than `Voip` mode. Mono 48kHz at the specified bitrate.
+    ///
+    /// Constant bitrate, as voice: every packet is `bitrate` x 20 ms long, so a
+    /// packet's length says nothing about the shared sound. Left variable, a
+    /// silent stretch of a film was 3-byte packets and each frame's length
+    /// followed its content (a known soundtrack is recognisable by them).
     pub fn new_screen_audio(bitrate: i32) -> Result<Self> {
         let mut encoder =
             OpusEncoder::new(SampleRate::Hz48000, Channels::Mono, Application::Audio)?;
 
         encoder.set_bitrate(audiopus::Bitrate::BitsPerSecond(bitrate))?;
+        encoder.set_vbr(false)?;
 
         Ok(Self {
             inner: encoder,
@@ -406,6 +412,38 @@ mod tests {
         assert_eq!(
             sizes.keys().copied().collect::<Vec<_>>(),
             vec![OPUS_CBR_PACKET_BYTES],
+            "packet lengths seen (length: count): {sizes:?}"
+        );
+    }
+
+    /// The share's sound has no size channel either: music, a quiet passage
+    /// and digital silence all encode to `bitrate` x 20 ms (a VBR encoder gave
+    /// 3 bytes for silence and 106-285 for sound).
+    #[test]
+    fn every_screen_audio_packet_has_the_same_length() {
+        const BITRATE: i32 = 64_000;
+        let mut enc = Encoder::new_screen_audio(BITRATE).unwrap();
+        let mut seed = 7u32;
+        let mut n = 0usize;
+        let mut sizes = std::collections::BTreeMap::<usize, usize>::new();
+        for kind in [
+            "voiced",
+            "silence",
+            "fricative",
+            "quiet",
+            "clipped",
+            "silence",
+            "voiced",
+        ] {
+            for _ in 0..25 {
+                let pkt = enc.encode(&frame(kind, n, &mut seed)).unwrap();
+                *sizes.entry(pkt.len()).or_default() += 1;
+                n += OPUS_FRAME_SIZE;
+            }
+        }
+        assert_eq!(
+            sizes.keys().copied().collect::<Vec<_>>(),
+            vec![BITRATE as usize * 20 / 1000 / 8],
             "packet lengths seen (length: count): {sizes:?}"
         );
     }
