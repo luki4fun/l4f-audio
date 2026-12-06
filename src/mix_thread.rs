@@ -120,11 +120,14 @@ pub enum Inbound {
         sequence: u32,
         opus: Vec<u8>,
     },
-    /// A screen-share audio packet (decrypted Opus) of the lane `key`.
+    /// A screen-share audio packet (decrypted Opus) of the lane `key`, with its sender time
+    /// (`sent_ms`, ms on the sharer's share clock, an unauthenticated hint), for
+    /// [`crate::voice_mix::Lane::push_screen_at`] and the lane's `playing` (VoIPC row 5.6).
     Screen {
         key: u32,
         sequence: u32,
         opus: Vec<u8>,
+        sent_ms: u32,
     },
     /// The talker of lane `key` ended a phrase; its next one starts at
     /// `next` (0: not said, a 1.14 sender).
