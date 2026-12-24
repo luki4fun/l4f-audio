@@ -19,6 +19,8 @@ pub mod mixer;
 pub mod playback;
 pub mod resample;
 pub mod spatial;
+#[cfg(not(target_os = "android"))]
+pub mod stream_error;
 pub mod vad;
 pub mod voice_mix;
 pub mod voice_send;

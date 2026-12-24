@@ -17,14 +17,36 @@ pub fn device_name(device: &cpal::Device) -> Option<String> {
     }
 }
 
-/// Whether a device belongs in the microphone and speaker lists. ALSA names
-/// some PCMs that are never a device anyone means: cpal 0.15 opened every
-/// device while listing, and these never opened, so they never showed; 0.18
-/// lists ALSA's hints without opening anything (opening some plugins leaks a
-/// descriptor). A saved name is still looked up among all of them.
+/// Whether a device belongs in the microphone and speaker lists. Among the
+/// PCMs ALSA names are ones that are never a device anyone means: its own
+/// tools (rate converters, up- and downmixes, the mixing plugins), and the
+/// same card again under a channel layout (`front:`, `surround51:`) beside its
+/// `sysdefault:` and `hw:`. cpal 0.15 opened every device while listing, and
+/// most of these never opened, so they never showed; 0.18 lists ALSA's hints
+/// without opening anything (opening some plugins leaks a descriptor). A saved
+/// name is still looked up among all of them.
 fn worth_listing(name: &str) -> bool {
-    !(cfg!(target_os = "linux")
-        && (name == "null" || name == "oss" || name.starts_with("usbstream:")))
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    let pcm = name.split(':').next().unwrap_or(name);
+    !(pcm.starts_with("surround")
+        || matches!(
+            pcm,
+            "null"
+                | "oss"
+                | "jack"
+                | "usbstream"
+                | "lavrate"
+                | "samplerate"
+                | "speexrate"
+                | "speex"
+                | "upmix"
+                | "vdownmix"
+                | "front"
+                | "dmix"
+                | "dsnoop"
+        ))
 }
 
 /// The sample format a stream opens with: the device's default when the
@@ -247,12 +269,28 @@ mod tests {
         assert!(pick_input::<&str>(None, || listed(&[]), || None).is_err());
     }
 
-    /// cpal 0.18 lists ALSA's hints without opening them, so the lists would show PCMs
-    /// that never open and that 0.15 left out by trying them.
+    /// cpal 0.18 lists ALSA's hints without opening them, so the lists showed about 30 PCMs,
+    /// most of them no device: `aplay -L` on a desktop with a headset, a monitor and a webcam.
     #[cfg(target_os = "linux")]
     #[test]
     fn alsa_pcms_that_are_never_a_device_stay_out_of_the_lists() {
-        for gone in ["null", "oss", "usbstream:CARD=PCH", "usbstream:CARD=NVidia"] {
+        for gone in [
+            "null",
+            "oss",
+            "jack",
+            "usbstream:CARD=PCH",
+            "lavrate",
+            "samplerate",
+            "speexrate",
+            "speex",
+            "upmix",
+            "vdownmix",
+            "front:CARD=PCH,DEV=0",
+            "surround21:CARD=PCH,DEV=0",
+            "surround71:CARD=PCH,DEV=0",
+            "dmix:CARD=PCH,DEV=0",
+            "dsnoop:CARD=PCH,DEV=0",
+        ] {
             assert!(!worth_listing(gone), "{gone}");
         }
         for kept in [
@@ -260,8 +298,10 @@ mod tests {
             "pipewire",
             "pulse",
             "sysdefault:CARD=PCH",
+            "hdmi:CARD=NVidia,DEV=0",
+            "iec958:CARD=PCH,DEV=0",
             "hw:CARD=0,DEV=0",
-            "jack",
+            "plughw:CARD=0,DEV=0",
         ] {
             assert!(worth_listing(kept), "{kept}");
         }

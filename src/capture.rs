@@ -7,10 +7,11 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use ringbuf::traits::{Producer, Split};
 use ringbuf::HeapRb;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use crate::device;
 use crate::resample::Resampler;
+use crate::stream_error::StreamErrors;
 
 /// The sample rate Opus expects. We prefer this on the capture device;
 /// if unsupported, samples are resampled to 48kHz before hitting the ring.
@@ -300,8 +301,8 @@ pub fn first_captured(now: Instant, lag: Duration, frames: usize, rate: u32) -> 
 ///
 /// Returns the capture stream handle and a ring buffer consumer that
 /// provides raw PCM f32 samples at 48kHz mono. `error_flag` is set when the
-/// stream reports an error (e.g. the device disappeared) so the owner can
-/// rebuild it. `gain` (f32 bits, 1.0 = unity) is read per callback so it
+/// stream is lost (e.g. the device disappeared; an overrun is not that) so the
+/// owner can rebuild it. `gain` (f32 bits, 1.0 = unity) is read per callback so it
 /// applies live.
 pub fn start_capture(
     device_name: Option<&str>,
@@ -391,11 +392,13 @@ fn open_capture(
     let mut downmix = InputDownmix::new(actual_rate);
     let mut picked: Vec<f32> = Vec::new();
 
+    let (mut errors, alive) = StreamErrors::new("capture");
     let error_cb = {
         let flag = error_flag.clone();
         move |err| {
-            error!("audio capture error: {}", err);
-            flag.store(true, Ordering::Relaxed);
+            if errors.lose(&err, Instant::now()) {
+                flag.store(true, Ordering::Relaxed);
+            }
         }
     };
 
@@ -415,6 +418,7 @@ fn open_capture(
         SampleFormat::F32 => device.build_input_stream(
             stream_config,
             move |data: &[f32], info: &cpal::InputCallbackInfo| {
+                alive.store(true, Ordering::Relaxed);
                 let at = captured(info, data.len() / channels.max(1));
                 let g = f32::from_bits(gain.load(Ordering::Relaxed));
                 let data = if channels == 1 {
@@ -444,6 +448,7 @@ fn open_capture(
             device.build_input_stream(
                 stream_config,
                 move |data: &[i16], info: &cpal::InputCallbackInfo| {
+                    alive.store(true, Ordering::Relaxed);
                     let at = captured(info, data.len() / channels.max(1));
                     converted.clear();
                     converted.extend(data.iter().map(|&s| s as f32 / i16::MAX as f32));

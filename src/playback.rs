@@ -7,10 +7,11 @@ use cpal::traits::{DeviceTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use ringbuf::traits::{Consumer, Producer, Split};
 use ringbuf::HeapRb;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use crate::device;
 use crate::mix_thread::MixWake;
+use crate::stream_error::StreamErrors;
 use crate::voice_mix::{OutputFade, DEVICE_FADE};
 
 /// The sample rate Opus produces. We prefer this on the playback device;
@@ -26,7 +27,7 @@ pub struct PlaybackStream {
     sample_rate: u32,
     /// The close hand-shake with the callback (`CLOSE_*`).
     close: Arc<AtomicU8>,
-    /// The stream reported an error: it may never call back again.
+    /// The stream is lost (`stream_error`): it may never call back again.
     dead: Arc<AtomicBool>,
 }
 
@@ -198,8 +199,8 @@ pub fn playback_ring(rate: u32) -> (ringbuf::HeapProd<f32>, ringbuf::HeapCons<f3
 /// mixer writes **interleaved stereo** PCM into, at the stream's sample rate
 /// (query it via [`PlaybackStream::sample_rate`]; 48kHz unless the device
 /// can't).
-/// `error_flag` is set when the stream reports an error (e.g. the device
-/// disappeared) so the owner can rebuild it. `wake` is for the voice mixer's
+/// `error_flag` is set when the stream is lost (e.g. the device disappeared;
+/// an underrun is not that) so the owner can rebuild it. `wake` is for the voice mixer's
 /// thread: it is notified after every callback (an unpark: no lock, no
 /// allocation on the audio thread), so the producer can run on the device's
 /// clock and top the ring up right after it was drained instead of guessing
@@ -268,13 +269,15 @@ pub fn start_playback(
 
     let close = Arc::new(AtomicU8::new(CLOSE_OPEN));
     let dead = Arc::new(AtomicBool::new(false));
+    let (mut errors, alive) = StreamErrors::new("playback");
     let error_cb = {
         let flag = error_flag.clone();
         let dead = dead.clone();
         move |err| {
-            error!("audio playback error: {}", err);
-            dead.store(true, Ordering::Relaxed);
-            flag.store(true, Ordering::Relaxed);
+            if errors.lose(&err, Instant::now()) {
+                dead.store(true, Ordering::Relaxed);
+                flag.store(true, Ordering::Relaxed);
+            }
         }
     };
 
@@ -286,6 +289,7 @@ pub fn start_playback(
             device.build_output_stream(
                 stream_config,
                 move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    alive.store(true, Ordering::Relaxed);
                     let first = std::mem::take(&mut first);
                     fill_output(&mut consumer, data, channels, &mut scratch, report, first);
                     close_step(&close, data, channels);
@@ -305,6 +309,7 @@ pub fn start_playback(
             device.build_output_stream(
                 stream_config,
                 move |data: &mut [i16], _: &cpal::OutputCallbackInfo| {
+                    alive.store(true, Ordering::Relaxed);
                     frames_f32.clear();
                     frames_f32.resize(data.len(), 0.0);
                     let first = std::mem::take(&mut first);

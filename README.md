@@ -12,7 +12,7 @@ the root of the workspace that uses this crate:
 
 ```toml
 [dependencies]
-l4f-audio = { git = "https://github.com/luki4fun/l4f-audio.git", tag = "v0.1.0" }
+l4f-audio = { git = "https://github.com/luki4fun/l4f-audio.git", tag = "v0.1.2" }
 
 [patch.crates-io]
 audiopus_sys = { git = "https://github.com/luki4fun/l4f-audiopus-sys.git", tag = "v0.1.0" }
