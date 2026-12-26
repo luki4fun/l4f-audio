@@ -38,6 +38,23 @@ use audiopus::{Channels, ErrorCode, MutSignals, SampleRate};
 /// neural PLC there conceals the stalls better than the classic one.
 pub const DECODER_COMPLEXITY: i32 = 0;
 
+/// The loudest a decoded sample gets, twice full scale. VoIPC's senders hold what they encode to
+/// full scale, and Opus overshoots that to about twice at most on real sound, so a real voice is
+/// left alone. A packet somebody made by hand can say a million times more, and the limiter then
+/// turns the whole call down for it.
+pub const MAX_SAMPLE: f32 = 2.0;
+
+/// Keep a decoded frame within [`MAX_SAMPLE`]; what is no number is silence.
+fn bound(pcm: &mut [f32]) {
+    for s in pcm {
+        *s = if s.is_finite() {
+            s.clamp(-MAX_SAMPLE, MAX_SAMPLE)
+        } else {
+            0.0
+        };
+    }
+}
+
 /// libopus' DRED decoding (1.5 and newer, built in here: see
 /// [`crate::libopus`]), which audiopus does not bind. Declared as opus.h has
 /// them; the pinned static libopus provides them.
@@ -231,6 +248,7 @@ impl Decoder {
             })?
         };
         output.truncate(samples as usize * self.channels);
+        bound(&mut output);
         Ok(output)
     }
 
@@ -321,6 +339,7 @@ impl Decoder {
             )
         })?;
         output.truncate(samples as usize * self.channels);
+        bound(&mut output);
         Ok(output)
     }
 }
@@ -367,6 +386,50 @@ mod tests {
             err += (*r as f64 - *g as f64).powi(2);
         }
         10.0 * (sig / err.max(1e-12)).log10()
+    }
+
+    /// Packets no encoder of ours would make: `toc`, then noise, which the decoder reads as
+    /// bands far over full scale.
+    fn noise_packets(toc: u8, n: usize) -> Vec<Vec<u8>> {
+        let mut st = 0x1234_5678u32;
+        (0..n)
+            .map(|_| {
+                let mut p = vec![toc];
+                p.extend((0..120).map(|_| {
+                    st ^= st << 13;
+                    st ^= st >> 17;
+                    st ^= st << 5;
+                    st as u8
+                }));
+                p
+            })
+            .collect()
+    }
+
+    /// One listener's limiter turns the whole call down for its loudest sample: what a changed
+    /// client sends is bounded before it gets there, and a voice at full scale is left alone.
+    #[test]
+    fn no_packet_decodes_to_more_than_a_real_voice_can() {
+        let peak = |f: &[f32]| f.iter().fold(0.0f32, |m, s| m.max(s.abs()));
+        // 20 ms full band CELT, mono and stereo
+        for (toc, mut dec) in [
+            (0xF8, Decoder::new().unwrap()),
+            (0xFC, Decoder::new_stereo().unwrap()),
+        ] {
+            let mut loudest = 0.0f32;
+            for p in noise_packets(toc, 200) {
+                loudest = loudest.max(peak(&dec.decode(&p).unwrap()));
+                loudest = loudest.max(peak(&dec.decode_lost().unwrap()));
+            }
+            assert!(loudest <= MAX_SAMPLE, "a packet played at {loudest}");
+        }
+    }
+
+    #[test]
+    fn a_frame_is_bounded_and_otherwise_left_alone() {
+        let mut f = [0.0, 0.5, -1.0, 1.9, 1e3, -1e9, f32::NAN, f32::INFINITY];
+        bound(&mut f);
+        assert_eq!(f, [0.0, 0.5, -1.0, 1.9, 2.0, -2.0, 0.0, 0.0]);
     }
 
     /// A run of three lost frames: the first packet after it rebuilds the
